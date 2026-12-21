@@ -52,7 +52,7 @@ async function commitInChunks(
   }
 }
 
-export async function ensureUserAndSeed(user: User): Promise<void> {
+export async function ensureUserAndSeed(user: User, preferredName?: string): Promise<void> {
   const uid = user.uid;
 
   try {
@@ -69,13 +69,14 @@ export async function ensureUserAndSeed(user: User): Promise<void> {
     const alreadyV4ZeroMigrated = userExists && Boolean((userSnap.data() as { v4ZeroMigrated?: boolean })?.v4ZeroMigrated);
 
     if (!userExists) {
+      const loginFallback = user.email ? user.email.split('@')[0] : '';
       ops.push((b) =>
         b.set(doc(db, 'users', uid), {
           uid,
-          displayName: user.displayName || user.phoneNumber || 'Shavkatjon Safarov',
+          displayName: preferredName?.trim() || user.displayName || loginFallback || user.phoneNumber || 'Foydalanuvchi',
           email: user.email || '',
           phone: user.phoneNumber || '',
-          businessName: 'BITO SHAVKAT — Taxta Baza',
+          businessName: 'BITO SHAVKAT',
           role: 'owner',
           usdRate: 12850,
           taxRate: 0,

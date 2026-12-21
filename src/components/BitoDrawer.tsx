@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { BITO_DRAWER_ITEMS } from '../data/bitoMenuConfig';
+import { useScript } from '../i18n/scriptContext';
 import { AccessRole, BitoSectionId, Warehouse } from '../types';
 
 interface BitoDrawerProps {
@@ -72,6 +73,7 @@ export const BitoDrawer: React.FC<BitoDrawerProps> = ({
   onOpenProfile,
   onSignOut,
 }) => {
+  const { script, toggleScript } = useScript();
   const [accountOpen, setAccountOpen] = useState(false);
 
   const mainItems = BITO_DRAWER_ITEMS.filter(
@@ -150,7 +152,18 @@ export const BitoDrawer: React.FC<BitoDrawerProps> = ({
               </button>
             </div>
 
-            <div className="flex items-center gap-2 pr-1">
+            <div className="flex items-center gap-1.5 pr-1">
+              <button
+                type="button"
+                onClick={toggleScript}
+                data-no-translit="true"
+                aria-label="Alifboni almashtirish"
+                title={script === 'latn' ? 'Кириллчага ўтиш' : "Lotinchaga o'tish"}
+                className="h-8 px-2 rounded-full bg-white/15 hover:bg-white/25 text-[11px] font-bold flex items-center justify-center cursor-pointer transition-colors"
+              >
+                {script === 'latn' ? 'Ўз' : 'O‘z'}
+              </button>
+
               <button
                 type="button"
                 onClick={() => {

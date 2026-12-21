@@ -3,7 +3,7 @@ import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
 import { AlertTriangle, ArrowLeft, Lock, Menu, Plus, RefreshCw, Search, X } from 'lucide-react';
 import { AddProductModal } from './components/AddProductModal';
-import { AuthScreen } from './components/AuthScreen';
+import { AuthScreen, formatLoginForDisplay } from './components/AuthScreen';
 import { BarcodeScannerModal } from './components/BarcodeScannerModal';
 import { BitoCashboxView } from './components/BitoCashboxView';
 import { BitoDrawer } from './components/BitoDrawer';
@@ -112,14 +112,16 @@ const ADD_PRODUCT_SHORTCUT_IDS = new Set([
   'md_mahsulotlar',
 ]);
 
-// Vaqtinchalik kirish oynasini o'chirib qo'yish (keyinroq akkauntni yoqish uchun true qiling)
-const REQUIRE_LOGIN = false;
+// Majburiy kirish va ro'yxatdan o'tish (bitta akkaunt barcha telefonlarda sinxron ishlaydi)
+const REQUIRE_LOGIN = true;
 
 function MainAppShell() {
   const { showSuccess } = useToast();
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [setupCompletedUid, setSetupCompletedUid] = useState<string | null>(null);
+  const pendingNameRef = React.useRef<string>('');
   const [seeding, setSeeding] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
 
@@ -199,12 +201,23 @@ function MainAppShell() {
       if (!conn.ok) {
         setSyncError(conn.reason || "Server bilan aloqa o'rnatilmadi.");
       }
-      await ensureUserAndSeed(u);
+      const preferredName = pendingNameRef.current;
+      pendingNameRef.current = '';
+      await ensureUserAndSeed(u, preferredName || undefined);
     } catch (err) {
       setSyncError(extractFriendlyError(err));
     } finally {
       setSeeding(false);
     }
+  }, []);
+
+  const isPhoneOnlyPending = useCallback((u: User | null): boolean => {
+    if (!u) return false;
+    const hasPhone = u.providerData.some((p) => p.providerId === 'phone');
+    const hasPermanent = u.providerData.some(
+      (p) => p.providerId === 'password' || p.providerId === 'google.com'
+    );
+    return hasPhone && !hasPermanent;
   }, []);
 
   useEffect(() => {
@@ -213,20 +226,44 @@ function MainAppShell() {
       setAuthReady(true);
       if (u) {
         setAuthModalOpen(false);
-        await initUserWorkspace(u);
+        if (!isPhoneOnlyPending(u)) {
+          await initUserWorkspace(u);
+        }
       } else {
+        setSetupCompletedUid(null);
         setSyncError(null);
+        setProfile(null);
+        setWarehouses([]);
+        setProducts([]);
+        setStockLevels([]);
+        setCashboxes([]);
+        setCustomers([]);
+        setSales([]);
+        setTransactions([]);
+        setMovements([]);
+        setProductions([]);
+        setSuppliers([]);
+        setSupplyOrders([]);
+        setEmployees([]);
+        setTasks([]);
+        setPromoCodes([]);
+        setInstallments([]);
+        setOnlineOrders([]);
       }
     });
     return () => unsub();
-  }, [initUserWorkspace]);
+  }, [initUserWorkspace, isPhoneOnlyPending]);
 
   const effectiveUid = user ? user.uid : LOCAL_UID;
   const isGuestMode = !user;
+  const needsCredentialsSetup = Boolean(
+    user && isPhoneOnlyPending(user) && setupCompletedUid !== user.uid
+  );
 
   useEffect(() => {
     if (!authReady) return;
     if (!user && REQUIRE_LOGIN) return;
+    if (needsCredentialsSetup) return;
 
     const sortByCreatedDesc = <T extends { createdAt?: Sale['createdAt'] }>(arr: T[]) =>
       [...arr].sort((a, b) => toDateObj(b.createdAt).getTime() - toDateObj(a.createdAt).getTime());
@@ -326,7 +363,7 @@ function MainAppShell() {
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [authReady, user]);
+  }, [authReady, user, needsCredentialsSetup]);
 
   useEffect(() => {
     if (accessRole === 'kassir' && (activeSection === 'finance' || activeSection === 'hr')) {
@@ -360,10 +397,20 @@ function MainAppShell() {
     );
   }
 
-  if (!user && REQUIRE_LOGIN) {
+  if ((!user && REQUIRE_LOGIN) || needsCredentialsSetup) {
     return (
       <>
-        <AuthScreen />
+        <AuthScreen
+          setupUser={needsCredentialsSetup ? user : null}
+          onCredentialsCompleted={async (name) => {
+            pendingNameRef.current = name;
+            if (auth.currentUser) {
+              await auth.currentUser.reload();
+              setSetupCompletedUid(auth.currentUser.uid);
+              await initUserWorkspace(auth.currentUser);
+            }
+          }}
+        />
         <OfflineIndicator />
       </>
     );
@@ -373,8 +420,13 @@ function MainAppShell() {
   const usdRate = profile?.usdRate || 12850;
   const adminPin = profile?.adminPin || '1234';
   const displayName =
-    profile?.displayName || user?.displayName || user?.phoneNumber || 'Shavkatjon Safarov';
-  const userContact = profile?.phone || user?.phoneNumber || user?.email || '';
+    profile?.displayName ||
+    user?.displayName ||
+    formatLoginForDisplay(user?.email) ||
+    user?.phoneNumber ||
+    'Foydalanuvchi';
+  const userContact =
+    profile?.phone || user?.phoneNumber || formatLoginForDisplay(user?.email) || '';
 
   const handleSelectSection = (id: BitoSectionId) => {
     setActiveSection(id);

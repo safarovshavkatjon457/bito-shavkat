@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { ScriptProvider } from './i18n/scriptContext.tsx';
 import './index.css';
 
 if ('serviceWorker' in navigator) {
@@ -17,7 +18,9 @@ if ('serviceWorker' in navigator) {
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ErrorBoundary>
-      <App />
+      <ScriptProvider>
+        <App />
+      </ScriptProvider>
     </ErrorBoundary>
   </StrictMode>
 );

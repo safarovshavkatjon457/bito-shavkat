@@ -19,14 +19,18 @@ service cloud.firestore {
     function isSignedIn() {
       return request.auth != null;
     }
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
     function isVerified() {
       return isSignedIn() && (
         request.auth.token.email_verified == true ||
-        (request.auth.token.phone_number is string && request.auth.token.phone_number.size() >= 7)
+        (request.auth.token.phone_number is string && request.auth.token.phone_number.size() >= 7) ||
+        request.auth.token.firebase.sign_in_provider == 'password'
       );
     }
     function isAdmin() {
-      return isVerified() && request.auth.token.email == 'safarovshavkatjon457@gmail.com';
+      return isEmailVerified() && request.auth.token.email == 'safarovshavkatjon457@gmail.com';
     }
     function isOwnerData(data) {
       return isVerified() && data.ownerId == request.auth.uid;

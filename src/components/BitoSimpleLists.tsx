@@ -28,6 +28,7 @@ import {
   UserProfile,
   Warehouse,
 } from '../types';
+import { useScript } from '../i18n/scriptContext';
 import { AddProductModal } from './AddProductModal';
 import { PWAInstallButton } from './PWAInstallButton';
 import { useToast } from './ToastContext';
@@ -926,6 +927,7 @@ export const BitoSettingsView: React.FC<{
   onSignOut: () => void;
 }> = ({ ownerId, profile, isGuest = false, onOpenAuth, onSignOut }) => {
   const { showSuccess, showError } = useToast();
+  const { script, setScript } = useScript();
   const [editingField, setEditingField] = useState<
     null | 'displayName' | 'businessName' | 'phone' | 'usdRate' | 'taxRate' | 'receiptFooter' | 'adminPin'
   >(null);
@@ -997,6 +999,36 @@ export const BitoSettingsView: React.FC<{
             <ChevronRight className="w-4 h-4 text-slate-300 shrink-0" />
           </button>
         ))}
+      </div>
+
+      <div className="mt-3 bg-white border-y border-slate-200 px-4 sm:px-6 py-3 flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-[15px] text-slate-900">Til / Alifbo</p>
+          <p className="text-[12px] text-slate-500">Lotin yoki Kirill yozuvi</p>
+        </div>
+        <div
+          className="inline-flex rounded-xl border border-slate-200 overflow-hidden text-xs font-semibold shrink-0"
+          data-no-translit="true"
+        >
+          <button
+            type="button"
+            onClick={() => setScript('latn')}
+            className={`px-3 py-1.5 cursor-pointer transition-colors ${
+              script === 'latn' ? 'bg-[#0A3EFF] text-white' : 'bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            Lotin
+          </button>
+          <button
+            type="button"
+            onClick={() => setScript('cyrl')}
+            className={`px-3 py-1.5 cursor-pointer transition-colors ${
+              script === 'cyrl' ? 'bg-[#0A3EFF] text-white' : 'bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            Кирилл
+          </button>
+        </div>
       </div>
 
       <div className="mt-3 bg-white border-y border-slate-200 px-4 sm:px-6 py-3 flex items-center justify-between gap-3">
