@@ -1,0 +1,6 @@
+{
+  "name": "BITO SHAVKAT",
+  "description": "Taxta baza, ombor, kassa (POS), moliya, ishlab chiqarish va CRM uchun BITO SHAVKAT ERP boshqaruv tizimi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

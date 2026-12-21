@@ -1,0 +1,425 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated business owner or operator profile with USD rate and role PIN",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "businessName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["owner", "staff"] },
+        "usdRate": { "type": "number" },
+        "taxRate": { "type": "number" },
+        "receiptFooter": { "type": "string", "maxLength": 200 },
+        "adminPin": { "type": "string", "minLength": 4, "maxLength": 12 },
+        "v4ZeroMigrated": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "businessName", "role", "usdRate", "adminPin", "createdAt", "updatedAt"]
+    },
+    "Warehouse": {
+      "title": "Warehouse",
+      "description": "Branch, timber yard, or storage warehouse location",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "location": { "type": "string", "maxLength": 200 },
+        "type": { "type": "string", "enum": ["baza", "ombor", "sex"] },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "location", "type", "isActive", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Catalog SKU with optional Asl Belgisi digital marking",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "barcode": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "unit": { "type": "string", "enum": ["m3", "dona", "metr", "m2", "komplekt"] },
+        "dimensions": { "type": "string", "maxLength": 80 },
+        "costPrice": { "type": "number" },
+        "salePrice": { "type": "number" },
+        "minStock": { "type": "number" },
+        "stockQty": { "type": "number" },
+        "warehouseId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "imageUrl": { "type": "string", "maxLength": 300 },
+        "requiresMarking": { "type": "boolean" },
+        "markingCode": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "barcode", "category", "unit", "dimensions", "costPrice", "salePrice", "minStock", "stockQty", "warehouseId", "imageUrl", "requiresMarking", "markingCode", "createdAt", "updatedAt"]
+    },
+    "StockLevel": {
+      "title": "StockLevel",
+      "description": "Per-warehouse stock balance for a product",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "warehouseId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "quantity": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "productId", "warehouseId", "quantity", "createdAt", "updatedAt"]
+    },
+    "Cashbox": {
+      "title": "Cashbox",
+      "description": "Cash register, terminal, online wallet, or bank account",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "type": { "type": "string", "enum": ["naqd", "terminal", "online", "bank"] },
+        "currency": { "type": "string", "enum": ["UZS", "USD"] },
+        "balance": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "type", "currency", "balance", "createdAt", "updatedAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "CRM customer profile with debt, advance, and loyalty bonus points",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "address": { "type": "string", "maxLength": 200 },
+        "discountPercent": { "type": "number" },
+        "cashbackPercent": { "type": "number" },
+        "bonusPoints": { "type": "number" },
+        "creditLimit": { "type": "number" },
+        "debtBalance": { "type": "number" },
+        "advanceBalance": { "type": "number" },
+        "totalPurchases": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "phone", "address", "discountPercent", "cashbackPercent", "bonusPoints", "creditLimit", "debtBalance", "advanceBalance", "totalPurchases", "notes", "createdAt", "updatedAt"]
+    },
+    "Sale": {
+      "title": "Sale",
+      "description": "POS sale receipt with split payments, loyalty, and overpayment allocation",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "receiptNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "warehouseId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "paidCash": { "type": "number" },
+        "paidCard": { "type": "number" },
+        "paidOnline": { "type": "number" },
+        "paidTransfer": { "type": "number" },
+        "paidTotal": { "type": "number" },
+        "debtAdded": { "type": "number" },
+        "overpaymentAllocated": { "type": "number" },
+        "status": { "type": "string", "enum": ["completed", "returned"] },
+        "cashierName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "note": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "receiptNumber", "customerId", "customerName", "warehouseId", "items", "subtotal", "discountAmount", "totalAmount", "paidCash", "paidCard", "paidOnline", "paidTransfer", "paidTotal", "debtAdded", "overpaymentAllocated", "status", "cashierName", "note", "createdAt", "updatedAt"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Financial income, expense, or cashbox transfer record",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "type": { "type": "string", "enum": ["income", "expense", "transfer"] },
+        "category": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "amount": { "type": "number" },
+        "cashboxId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "cashboxName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "toCashboxId": { "type": "string", "maxLength": 128 },
+        "toCashboxName": { "type": "string", "maxLength": 120 },
+        "referenceId": { "type": "string", "maxLength": 128 },
+        "description": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "type", "category", "amount", "cashboxId", "cashboxName", "toCashboxId", "toCashboxName", "referenceId", "description", "createdAt", "updatedAt"]
+    },
+    "StockMovement": {
+      "title": "StockMovement",
+      "description": "Warehouse receipt, write-off, transfer, or inventory audit log",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "type": { "type": "string", "enum": ["in", "out", "transfer", "inventory", "production", "return"] },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "fromWarehouseId": { "type": "string", "maxLength": 128 },
+        "toWarehouseId": { "type": "string", "maxLength": 128 },
+        "quantity": { "type": "number" },
+        "systemQty": { "type": "number" },
+        "actualQty": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "note": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "type", "productId", "productName", "fromWarehouseId", "toWarehouseId", "quantity", "systemQty", "actualQty", "unitCost", "note", "createdAt", "updatedAt"]
+    },
+    "Production": {
+      "title": "Production",
+      "description": "Timber milling or processing production batch",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "batchNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "rawProductId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "rawProductName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "rawQty": { "type": "number" },
+        "finishedProductId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "finishedProductName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "finishedQty": { "type": "number" },
+        "wasteQty": { "type": "number" },
+        "laborCost": { "type": "number" },
+        "warehouseId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "type": "string", "enum": ["planned", "in_progress", "completed"] },
+        "note": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "batchNumber", "rawProductId", "rawProductName", "rawQty", "finishedProductId", "finishedProductName", "finishedQty", "wasteQty", "laborCost", "warehouseId", "status", "note", "createdAt", "updatedAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Timber supplier or logistics vendor",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "company": { "type": "string", "maxLength": 140 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "category": { "type": "string", "maxLength": 80 },
+        "balanceOwed": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "company", "phone", "category", "balanceOwed", "createdAt", "updatedAt"]
+    },
+    "SupplyOrder": {
+      "title": "SupplyOrder",
+      "description": "Purchase and delivery order from a supplier",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orderNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "supplierId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "supplierName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "warehouseId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "productId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "productName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "quantity": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "totalCost": { "type": "number" },
+        "deliveryFee": { "type": "number" },
+        "driverInfo": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["ordered", "in_transit", "received"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "orderNumber", "supplierId", "supplierName", "warehouseId", "productId", "productName", "quantity", "unitCost", "totalCost", "deliveryFee", "driverInfo", "status", "createdAt", "updatedAt"]
+    },
+    "Employee": {
+      "title": "Employee",
+      "description": "Staff member profile with role, KPI bonus rate, and rating",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "role": { "type": "string", "enum": ["admin", "kassir", "omborchi", "usta", "haydovchi"] },
+        "salary": { "type": "number" },
+        "rating": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "inactive"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "phone", "role", "salary", "rating", "status", "createdAt", "updatedAt"]
+    },
+    "Task": {
+      "title": "Task",
+      "description": "Employee task and responsibility assignment",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "employeeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "employeeName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "priority": { "type": "string", "enum": ["low", "medium", "high"] },
+        "dueDate": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["pending", "in_progress", "done"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "employeeId", "employeeName", "priority", "dueDate", "status", "createdAt", "updatedAt"]
+    },
+    "Webhook": {
+      "title": "Webhook",
+      "description": "Developer API webhook endpoint subscription",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "url": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "events": { "type": "array" },
+        "secretToken": { "type": "string", "minLength": 8, "maxLength": 128 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "url", "events", "secretToken", "isActive", "createdAt", "updatedAt"]
+    },
+    "Installment": {
+      "title": "Installment",
+      "description": "Customer credit/nasiya installment schedule entry",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "saleId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "receiptNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "amount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "dueDate": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "status": { "type": "string", "enum": ["pending", "paid"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "saleId", "receiptNumber", "customerId", "customerName", "amount", "paidAmount", "dueDate", "status", "createdAt", "updatedAt"]
+    },
+    "PromoCode": {
+      "title": "PromoCode",
+      "description": "Loyalty promo code for POS discounts",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "code": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "discountPercent": { "type": "number" },
+        "usageCount": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "code", "discountPercent", "usageCount", "isActive", "createdAt", "updatedAt"]
+    },
+    "OnlineOrder": {
+      "title": "OnlineOrder",
+      "description": "Distribution, pre-seller, Telegram bot, or marketplace delivery order",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orderNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "source": { "type": "string", "enum": ["telegram", "website", "uzum", "preseller"] },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "customerPhone": { "type": "string", "maxLength": 40 },
+        "address": { "type": "string", "maxLength": 200 },
+        "courierName": { "type": "string", "maxLength": 120 },
+        "itemsSummary": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "totalAmount": { "type": "number" },
+        "status": { "type": "string", "enum": ["new", "delivering", "delivered", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "orderNumber", "source", "customerName", "customerPhone", "address", "courierName", "itemsSummary", "totalAmount", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "User profiles keyed by Firebase Auth UID"
+    },
+    "/warehouses/{warehouseId}": {
+      "schema": { "$ref": "#/entities/Warehouse" },
+      "description": "Business warehouses and branches"
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Catalog of products and timber materials"
+    },
+    "/stockLevels/{levelId}": {
+      "schema": { "$ref": "#/entities/StockLevel" },
+      "description": "Per-warehouse inventory stock levels"
+    },
+    "/cashboxes/{cashboxId}": {
+      "schema": { "$ref": "#/entities/Cashbox" },
+      "description": "Cashboxes, card terminals, and bank accounts"
+    },
+    "/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "CRM customer records, loyalty points, and debt balances"
+    },
+    "/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/Sale" },
+      "description": "POS sales and return transactions"
+    },
+    "/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/Transaction" },
+      "description": "Financial income, expense, and transfer records"
+    },
+    "/stockMovements/{movementId}": {
+      "schema": { "$ref": "#/entities/StockMovement" },
+      "description": "Inventory movement and audit trail"
+    },
+    "/productions/{prodId}": {
+      "schema": { "$ref": "#/entities/Production" },
+      "description": "Production and milling batches"
+    },
+    "/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/Supplier" },
+      "description": "Suppliers and vendors"
+    },
+    "/supplyOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/SupplyOrder" },
+      "description": "Supplier purchase and delivery orders"
+    },
+    "/employees/{employeeId}": {
+      "schema": { "$ref": "#/entities/Employee" },
+      "description": "HR employee records, roles, and KPI ratings"
+    },
+    "/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/Task" },
+      "description": "HR assigned tasks and completion status"
+    },
+    "/webhooks/{webhookId}": {
+      "schema": { "$ref": "#/entities/Webhook" },
+      "description": "Developer API webhook subscriptions"
+    },
+    "/installments/{instId}": {
+      "schema": { "$ref": "#/entities/Installment" },
+      "description": "Customer nasiya installment schedules"
+    },
+    "/promoCodes/{promoId}": {
+      "schema": { "$ref": "#/entities/PromoCode" },
+      "description": "CRM loyalty promo codes"
+    },
+    "/onlineOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/OnlineOrder" },
+      "description": "Distribution, pre-seller, and online store orders"
+    }
+  }
+}
