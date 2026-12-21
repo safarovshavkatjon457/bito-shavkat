@@ -52,7 +52,10 @@ async function commitInChunks(
   }
 }
 
-export async function ensureUserAndSeed(user: User, preferredName?: string): Promise<void> {
+export async function ensureUserAndSeed(
+  user: User,
+  preferredProfile?: { displayName?: string; phone?: string }
+): Promise<void> {
   const uid = user.uid;
 
   try {
@@ -73,9 +76,14 @@ export async function ensureUserAndSeed(user: User, preferredName?: string): Pro
       ops.push((b) =>
         b.set(doc(db, 'users', uid), {
           uid,
-          displayName: preferredName?.trim() || user.displayName || loginFallback || user.phoneNumber || 'Foydalanuvchi',
+          displayName:
+            preferredProfile?.displayName?.trim() ||
+            user.displayName ||
+            loginFallback ||
+            user.phoneNumber ||
+            'Foydalanuvchi',
           email: user.email || '',
-          phone: user.phoneNumber || '',
+          phone: preferredProfile?.phone?.trim() || user.phoneNumber || '',
           businessName: 'BITO SHAVKAT',
           role: 'owner',
           usdRate: 12850,
