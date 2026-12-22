@@ -1,10 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
   ArrowLeft,
-  CalendarDays,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
+  History,
   Lock,
   MoreVertical,
   Pencil,
@@ -14,6 +13,7 @@ import {
   Search,
   Trash2,
   Unlock,
+  Wallet,
   X,
 } from 'lucide-react';
 import { dataSetDoc, dataUpdateDoc, tsNow } from '../services/dataClient';
@@ -55,7 +55,6 @@ interface BitoCashboxViewProps {
 }
 
 type CashTab = 'all' | 'income' | 'expense' | 'transfer';
-type DailyModalTab = 'today' | 'history';
 
 function pad(n: number) {
   return String(n).padStart(2, '0');
@@ -68,8 +67,7 @@ function getDateKey(d: Date): string {
 function formatUzDate(dateKey: string): string {
   const parts = dateKey.split('-');
   if (parts.length !== 3) return dateKey;
-  const [y, m, d] = parts;
-  return `${d}.${m}.${y}`;
+  return `${parts[2]}.${parts[1]}.${parts[0]}`;
 }
 
 function getTimeStr(d: Date): string {
@@ -79,8 +77,14 @@ function getTimeStr(d: Date): string {
 function getCashboxTypeLabel(cb?: Cashbox, tx?: Transaction): string {
   if (tx) {
     const cat = (tx.category || '').toLowerCase();
+    if (cat.includes('uyga olib ketildi') || cat.includes('inkassatsiya')) {
+      return 'Uyga olindi';
+    }
     if (cat.includes('bank')) {
-      const cleaned = tx.category.replace(/\(Bank o[‘']tkazma\)/i, '').replace(/tushumi/i, '').trim();
+      const cleaned = tx.category
+        .replace(/\(Bank o[‘']tkazma\)/i, '')
+        .replace(/tushumi/i, '')
+        .trim();
       return cleaned || 'Bank';
     }
     if (cb?.type === 'online') {
@@ -95,7 +99,25 @@ function getCashboxTypeLabel(cb?: Cashbox, tx?: Transaction): string {
   return 'Naqd';
 }
 
-interface DayEntryGroup {
+function getShiftStartMs(sh: CashboxShift): number {
+  if (sh.createdAt && typeof sh.createdAt.toDate === 'function') {
+    return sh.createdAt.toDate().getTime();
+  }
+  return new Date(sh.openedAtIso).getTime();
+}
+
+function getShiftEndMs(sh: CashboxShift): number {
+  if (sh.closedAtIso) {
+    const parsed = new Date(sh.closedAtIso).getTime();
+    if (!Number.isNaN(parsed)) return parsed;
+  }
+  if (sh.updatedAt && typeof sh.updatedAt.toDate === 'function') {
+    return sh.updatedAt.toDate().getTime();
+  }
+  return Date.now();
+}
+
+interface EntryGroup {
   kind: 'sale_group' | 'single';
   key: string;
   referenceId: string;
@@ -105,20 +127,52 @@ interface DayEntryGroup {
   createdAt: Date;
 }
 
-interface DayArchiveSummary {
-  dateKey: string;
-  sales: Sale[];
-  transactions: Transaction[];
-  shift?: CashboxShift;
-  salesCount: number;
-  totalSales: number;
-  totalIncome: number;
-  totalExpense: number;
-  paidCash: number;
-  paidCard: number;
-  paidOnline: number;
-  paidTransfer: number;
-  debtAdded: number;
+function buildEntryGroups(items: Transaction[], saleById: Map<string, Sale>): EntryGroup[] {
+  const buckets = new Map<string, Transaction[]>();
+  const order: string[] = [];
+
+  for (const tx of items) {
+    const matchedSale = tx.referenceId ? saleById.get(tx.referenceId) : undefined;
+    const isSaleIncome =
+      tx.type === 'income' &&
+      (Boolean(matchedSale) || (tx.referenceId || '').startsWith('sale_'));
+    const key = isSaleIncome && tx.referenceId ? `sale_${tx.referenceId}` : `single_${tx.id}`;
+    if (!buckets.has(key)) {
+      buckets.set(key, []);
+      order.push(key);
+    }
+    buckets.get(key)!.push(tx);
+  }
+
+  return order.map((key) => {
+    const list = buckets.get(key)!;
+    const first = list[0];
+    if (key.startsWith('sale_') && first.referenceId) {
+      return {
+        kind: 'sale_group',
+        key,
+        referenceId: first.referenceId,
+        sale: saleById.get(first.referenceId),
+        items: list,
+        totalAmount: list.reduce((s, it) => s + it.amount, 0),
+        createdAt: toDateObj(first.createdAt),
+      };
+    }
+    return {
+      kind: 'single',
+      key,
+      referenceId: first.referenceId,
+      items: list,
+      totalAmount: first.amount,
+      createdAt: toDateObj(first.createdAt),
+    };
+  });
+}
+
+function parseTakeHomeFromNote(note?: string): number {
+  const m = (note || '').match(/Uyga olib ketildi:\s*([\d\s,]+)/i);
+  if (!m) return 0;
+  return Number(m[1].replace(/[\s,]/g, '')) || 0;
 }
 
 export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
@@ -143,7 +197,7 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
   const [searchText, setSearchText] = useState('');
   const [moreOpen, setMoreOpen] = useState(false);
 
-  // Add / Replace Transaction Modal
+  // Add / Edit Transaction Modal
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [txType, setTxType] = useState<'income' | 'expense' | 'transfer'>('expense');
@@ -163,13 +217,19 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
   const [editBalOpen, setEditBalOpen] = useState(false);
   const [balValue, setBalValue] = useState('0');
 
-  // Daily Cashbox Closing / Opening & History Modal
-  const [dailyModalOpen, setDailyModalOpen] = useState(false);
-  const [dailyTab, setDailyTab] = useState<DailyModalTab>('today');
-  const [shiftNote, setShiftNote] = useState('');
-  const [historyFilter, setHistoryFilter] = useState('');
-  const [historyYearFilter, setHistoryYearFilter] = useState<string>('all');
-  const [expandedDateKey, setExpandedDateKey] = useState<string | null>(null);
+  // Simple Close Shift Modal (with "Uyga olib ketish" withdrawal)
+  const [closeModalOpen, setCloseModalOpen] = useState(false);
+  const [takeHomeCbId, setTakeHomeCbId] = useState('');
+  const [takeHomeInput, setTakeHomeInput] = useState('');
+  const [closeNote, setCloseNote] = useState('');
+
+  // Simple Open New Shift Confirm Modal
+  const [openModalOpen, setOpenModalOpen] = useState(false);
+
+  // Separate Past History Modal ("Tarix")
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historySearch, setHistorySearch] = useState('');
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [editingShiftId, setEditingShiftId] = useState<string | null>(null);
   const [editingShiftNote, setEditingShiftNote] = useState('');
 
@@ -182,6 +242,11 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
   const activeCashbox = useMemo(
     () => (selectedCbId === 'all' ? undefined : cashboxes.find((c) => c.id === selectedCbId)),
     [selectedCbId, cashboxes]
+  );
+
+  const defaultNaqdCashbox = useMemo(
+    () => cashboxes.find((c) => c.type === 'naqd' && c.currency === 'UZS') || cashboxes[0],
+    [cashboxes]
   );
 
   const totalBalanceUzs = useMemo(() => {
@@ -200,12 +265,85 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
     return map;
   }, [sales]);
 
-  const headerLabel = activeCashbox ? activeCashbox.name : `Cashbox ${userName}`;
+  // Sort shifts newest first
+  const sortedShifts = useMemo(
+    () =>
+      [...cashboxShifts].sort((a, b) => {
+        const ta = getShiftStartMs(a);
+        const tb = getShiftStartMs(b);
+        return tb - ta;
+      }),
+    [cashboxShifts]
+  );
 
-  const filteredTx = useMemo(() => {
+  const latestShift = sortedShifts[0];
+  const hasAnyShift = sortedShifts.length > 0;
+  const activeOpenShift = latestShift?.status === 'open' ? latestShift : null;
+  const isShiftClosed = hasAnyShift && !activeOpenShift;
+
+  // Determine STRICTLY which transactions & sales belong to the ACTIVE screen!
+  // Past shifts & yesterday NEVER mix into the current open cashbox!
+  const currentShiftTx = useMemo(() => {
+    if (activeOpenShift) {
+      const startMs = getShiftStartMs(activeOpenShift) - 1500;
+      return transactions.filter((t) => toDateObj(t.createdAt).getTime() >= startMs);
+    }
+    if (isShiftClosed && latestShift) {
+      // Only show stray ops created strictly AFTER the latest shift was closed (safety net)
+      const closedMs = getShiftEndMs(latestShift) + 1500;
+      return transactions.filter(
+        (t) =>
+          t.referenceId !== latestShift.id &&
+          toDateObj(t.createdAt).getTime() > closedMs
+      );
+    }
+    // No shifts created yet: show ONLY today's transactions (yesterday stays in Tarix)
+    return transactions.filter((t) => getDateKey(toDateObj(t.createdAt)) === todayKey);
+  }, [activeOpenShift, isShiftClosed, latestShift, transactions, todayKey]);
+
+  const currentShiftSales = useMemo(() => {
+    if (activeOpenShift) {
+      const startMs = getShiftStartMs(activeOpenShift) - 1500;
+      return sales.filter((s) => toDateObj(s.createdAt).getTime() >= startMs);
+    }
+    if (isShiftClosed && latestShift) {
+      const closedMs = getShiftEndMs(latestShift) + 1500;
+      return sales.filter((s) => toDateObj(s.createdAt).getTime() > closedMs);
+    }
+    return sales.filter((s) => getDateKey(toDateObj(s.createdAt)) === todayKey);
+  }, [activeOpenShift, isShiftClosed, latestShift, sales, todayKey]);
+
+  // Active shift summary numbers (strictly isolated to current shift!)
+  const shiftStats = useMemo(() => {
+    const validSales = currentShiftSales.filter((s) => s.status !== 'returned');
+    const totalIncome = currentShiftTx
+      .filter((t) => t.type === 'income')
+      .reduce((a, t) => a + t.amount, 0);
+    const totalExpense = currentShiftTx
+      .filter((t) => t.type === 'expense')
+      .reduce((a, t) => a + t.amount, 0);
+    return {
+      salesCount: validSales.length,
+      totalSales: validSales.reduce((a, s) => a + s.totalAmount, 0),
+      totalIncome,
+      totalExpense,
+      paidCash: validSales.reduce((a, s) => a + s.paidCash, 0),
+      paidCard: validSales.reduce((a, s) => a + s.paidCard, 0),
+      paidOnline: validSales.reduce((a, s) => a + s.paidOnline, 0),
+      paidTransfer: validSales.reduce((a, s) => a + s.paidTransfer, 0),
+      debtAdded: validSales.reduce((a, s) => a + s.debtAdded, 0),
+    };
+  }, [currentShiftSales, currentShiftTx]);
+
+  // Filter active shift list by selected cashbox, tab, and search
+  const visibleTx = useMemo(() => {
     const q = searchText.trim().toLowerCase();
-    return transactions.filter((t) => {
-      if (selectedCbId !== 'all' && t.cashboxId !== selectedCbId && t.toCashboxId !== selectedCbId) {
+    return currentShiftTx.filter((t) => {
+      if (
+        selectedCbId !== 'all' &&
+        t.cashboxId !== selectedCbId &&
+        t.toCashboxId !== selectedCbId
+      ) {
         return false;
       }
       if (activeTab !== 'all' && t.type !== activeTab) return false;
@@ -219,201 +357,197 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
       }
       return true;
     });
-  }, [transactions, selectedCbId, activeTab, searchText]);
+  }, [currentShiftTx, selectedCbId, activeTab, searchText]);
 
-  // Group by date, and inside each date group split-payment sales together in a distinct bordered card
-  const groupedByDate = useMemo(() => {
-    const dateMap = new Map<string, Transaction[]>();
-    for (const tx of filteredTx) {
-      const key = getDateKey(toDateObj(tx.createdAt));
-      const arr = dateMap.get(key) || [];
-      arr.push(tx);
-      dateMap.set(key, arr);
-    }
+  const activeEntries = useMemo(
+    () => buildEntryGroups(visibleTx, saleById),
+    [visibleTx, saleById]
+  );
 
-    const sortedDates = Array.from(dateMap.entries()).sort((a, b) => (a[0] < b[0] ? 1 : -1));
-
-    return sortedDates.map(([dateKey, dayItems]) => {
-      const refBuckets = new Map<string, Transaction[]>();
-      const orderKeys: string[] = [];
-
-      for (const tx of dayItems) {
-        const matchedSale = tx.referenceId ? saleById.get(tx.referenceId) : undefined;
-        const isSaleIncome = tx.type === 'income' && (Boolean(matchedSale) || tx.referenceId.startsWith('sale_'));
-        const bucketKey = isSaleIncome && tx.referenceId ? `sale_${tx.referenceId}` : `single_${tx.id}`;
-
-        if (!refBuckets.has(bucketKey)) {
-          refBuckets.set(bucketKey, []);
-          orderKeys.push(bucketKey);
-        }
-        refBuckets.get(bucketKey)!.push(tx);
+  // Build separate History archive: ALL closed shifts + older dates with NO shift record
+  const historyDays = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        dateKey: string;
+        shifts: CashboxShift[];
+        sales: Sale[];
+        transactions: Transaction[];
+        totalSales: number;
+        totalIncome: number;
+        totalExpense: number;
+        takeHomeTotal: number;
       }
+    >();
 
-      const entries: DayEntryGroup[] = orderKeys.map((bucketKey) => {
-        const groupItems = refBuckets.get(bucketKey)!;
-        const first = groupItems[0];
-        if (bucketKey.startsWith('sale_') && first.referenceId) {
-          const sale = saleById.get(first.referenceId);
-          const groupSum = groupItems.reduce((s, it) => s + it.amount, 0);
-          return {
-            kind: 'sale_group',
-            key: bucketKey,
-            referenceId: first.referenceId,
-            sale,
-            items: groupItems,
-            totalAmount: groupSum,
-            createdAt: toDateObj(first.createdAt),
-          };
-        }
-        return {
-          kind: 'single',
-          key: bucketKey,
-          referenceId: first.referenceId,
-          items: groupItems,
-          totalAmount: first.amount,
-          createdAt: toDateObj(first.createdAt),
-        };
-      });
+    const ensureDay = (dateKey: string) => {
+      if (!map.has(dateKey)) {
+        map.set(dateKey, {
+          dateKey,
+          shifts: [],
+          sales: [],
+          transactions: [],
+          totalSales: 0,
+          totalIncome: 0,
+          totalExpense: 0,
+          takeHomeTotal: 0,
+        });
+      }
+      return map.get(dateKey)!;
+    };
 
-      const dayIncome = dayItems
-        .filter((i) => i.type === 'income')
-        .reduce((s, i) => s + i.amount, 0);
-      const dayExpense = dayItems
-        .filter((i) => i.type === 'expense')
-        .reduce((s, i) => s + i.amount, 0);
-
-      return { dateKey, entries, dayIncome, dayExpense };
-    });
-  }, [filteredTx, saleById]);
-
-  // Complete permanent daily archive across ALL years/months/days
-  const dailyArchive = useMemo<DayArchiveSummary[]>(() => {
-    const keys = new Set<string>([todayKey]);
-    const salesByDate = new Map<string, Sale[]>();
-    const txByDate = new Map<string, Transaction[]>();
-    const latestShiftByDate = new Map<string, CashboxShift>();
+    for (const sh of sortedShifts) {
+      if (sh.status === 'closed') {
+        const d = ensureDay(sh.dateKey);
+        d.shifts.push(sh);
+        d.takeHomeTotal += parseTakeHomeFromNote(sh.note);
+      }
+    }
 
     for (const s of sales) {
       const k = getDateKey(toDateObj(s.createdAt));
-      keys.add(k);
-      const arr = salesByDate.get(k) || [];
-      arr.push(s);
-      salesByDate.set(k, arr);
+      // Hide currently-active-shift sales only if no closed shift exists on today
+      const d = ensureDay(k);
+      d.sales.push(s);
     }
 
     for (const tx of transactions) {
       const k = getDateKey(toDateObj(tx.createdAt));
-      keys.add(k);
-      const arr = txByDate.get(k) || [];
-      arr.push(tx);
-      txByDate.set(k, arr);
+      const d = ensureDay(k);
+      d.transactions.push(tx);
     }
 
-    for (const sh of cashboxShifts) {
-      keys.add(sh.dateKey);
-      const prev = latestShiftByDate.get(sh.dateKey);
-      if (!prev || sh.openedAtIso >= prev.openedAtIso) {
-        latestShiftByDate.set(sh.dateKey, sh);
-      }
-    }
-
-    return Array.from(keys)
-      .sort((a, b) => (a < b ? 1 : -1))
-      .map((dateKey) => {
-        const daySales = (salesByDate.get(dateKey) || []).filter((s) => s.status !== 'returned');
-        const allDaySales = salesByDate.get(dateKey) || [];
-        const dayTx = txByDate.get(dateKey) || [];
-        const totalIncome = dayTx
+    return Array.from(map.values())
+      .map((d) => {
+        const validSales = d.sales.filter((s) => s.status !== 'returned');
+        const totalIncome = d.transactions
           .filter((t) => t.type === 'income')
           .reduce((a, t) => a + t.amount, 0);
-        const totalExpense = dayTx
+        const totalExpense = d.transactions
           .filter((t) => t.type === 'expense')
           .reduce((a, t) => a + t.amount, 0);
-
+        // Prefer real withdrawal tx total if present
+        const txTakeHome = d.transactions
+          .filter((t) =>
+            (t.category || '').toLowerCase().includes('uyga olib ketildi')
+          )
+          .reduce((a, t) => a + t.amount, 0);
         return {
-          dateKey,
-          sales: allDaySales,
-          transactions: dayTx,
-          shift: latestShiftByDate.get(dateKey),
-          salesCount: daySales.length,
-          totalSales: daySales.reduce((a, s) => a + s.totalAmount, 0),
+          ...d,
+          totalSales: validSales.reduce((a, s) => a + s.totalAmount, 0),
           totalIncome,
           totalExpense,
-          paidCash: daySales.reduce((a, s) => a + s.paidCash, 0),
-          paidCard: daySales.reduce((a, s) => a + s.paidCard, 0),
-          paidOnline: daySales.reduce((a, s) => a + s.paidOnline, 0),
-          paidTransfer: daySales.reduce((a, s) => a + s.paidTransfer, 0),
-          debtAdded: daySales.reduce((a, s) => a + s.debtAdded, 0),
+          takeHomeTotal: txTakeHome > 0 ? txTakeHome : d.takeHomeTotal,
         };
-      });
-  }, [sales, transactions, cashboxShifts, todayKey]);
+      })
+      .sort((a, b) => (a.dateKey < b.dateKey ? 1 : -1));
+  }, [sortedShifts, sales, transactions]);
 
-  const todaySummary = useMemo(
-    () => dailyArchive.find((d) => d.dateKey === todayKey) || dailyArchive[0],
-    [dailyArchive, todayKey]
-  );
+  const filteredHistory = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    if (!q) return historyDays;
+    return historyDays.filter(
+      (d) =>
+        d.dateKey.includes(q) ||
+        formatUzDate(d.dateKey).includes(q) ||
+        d.shifts.some((sh) => (sh.note || '').toLowerCase().includes(q)) ||
+        d.sales.some(
+          (s) =>
+            s.receiptNumber.toLowerCase().includes(q) ||
+            s.customerName.toLowerCase().includes(q)
+        )
+    );
+  }, [historyDays, historySearch]);
 
-  const archiveYears = useMemo(() => {
-    const yrs = new Set<string>();
-    dailyArchive.forEach((d) => yrs.add(d.dateKey.slice(0, 4)));
-    return Array.from(yrs).sort((a, b) => (a < b ? 1 : -1));
-  }, [dailyArchive]);
+  // === Close Shift with Optional Take-Home Deduction ===
+  const selectedTakeHomeCb =
+    cashboxes.find((c) => c.id === takeHomeCbId) || defaultNaqdCashbox;
+  const takeHomeNum = Math.max(0, Number(takeHomeInput.replace(/[\s,]/g, '')) || 0);
+  const cbCurrentBal = selectedTakeHomeCb ? Math.max(0, selectedTakeHomeCb.balance) : 0;
+  const cbRemainingAfterTake = selectedTakeHomeCb
+    ? selectedTakeHomeCb.balance - takeHomeNum
+    : 0;
 
-  const filteredArchive = useMemo(() => {
-    const q = historyFilter.trim().toLowerCase();
-    return dailyArchive.filter((d) => {
-      if (historyYearFilter !== 'all' && !d.dateKey.startsWith(historyYearFilter)) return false;
-      if (q) {
-        const hit =
-          d.dateKey.includes(q) ||
-          formatUzDate(d.dateKey).includes(q) ||
-          (d.shift?.note || '').toLowerCase().includes(q) ||
-          d.sales.some(
-            (s) =>
-              s.receiptNumber.toLowerCase().includes(q) ||
-              s.customerName.toLowerCase().includes(q)
-          );
-        if (!hit) return false;
-      }
-      return true;
-    });
-  }, [dailyArchive, historyYearFilter, historyFilter]);
+  const openCloseModal = () => {
+    setTakeHomeCbId(defaultNaqdCashbox?.id || cashboxes[0]?.id || '');
+    setTakeHomeInput('');
+    setCloseNote('');
+    setCloseModalOpen(true);
+  };
 
-  const isTodayClosed = todaySummary?.shift?.status === 'closed';
+  const handleConfirmCloseShift = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (takeHomeNum > 0 && selectedTakeHomeCb && takeHomeNum > selectedTakeHomeCb.balance) {
+      showError(
+        new Error(
+          `${selectedTakeHomeCb.name}da faqat ${formatCurrency(selectedTakeHomeCb.balance, selectedTakeHomeCb.currency)} bor!`
+        )
+      );
+      return;
+    }
 
-  const handleCloseTodayShift = async () => {
-    if (!todaySummary) return;
     setBusy(true);
     try {
+      const targetShiftId =
+        activeOpenShift?.id || createId(`shift_${todayKey.replace(/-/g, '')}`);
       const nowIso = new Date().toISOString();
-      const existingOpen = cashboxShifts
-        .filter((s) => s.dateKey === todayKey && s.status === 'open')
-        .sort((a, b) => (a.openedAtIso < b.openedAtIso ? 1 : -1))[0];
+      const takeHomeUzs =
+        takeHomeNum > 0 && selectedTakeHomeCb
+          ? selectedTakeHomeCb.currency === 'USD'
+            ? Math.round(takeHomeNum * usdRate)
+            : takeHomeNum
+          : 0;
+
+      // 1) If user is taking money home, record a REAL expense transaction FIRST!
+      if (takeHomeNum > 0 && selectedTakeHomeCb) {
+        await recordFinanceTransaction({
+          ownerId,
+          type: 'expense',
+          category: 'Uyga olib ketildi (Inkassatsiya)',
+          amount: takeHomeNum,
+          cashbox: selectedTakeHomeCb,
+          usdRate,
+          referenceId: targetShiftId,
+          description: `Kassa yopishda uyga olib ketildi${
+            closeNote.trim() ? ` · ${closeNote.trim()}` : ''
+          }`,
+        });
+      }
+
+      const finalClosingBalance = totalBalanceUzs - takeHomeUzs;
+      const noteParts: string[] = [];
+      if (takeHomeNum > 0 && selectedTakeHomeCb) {
+        noteParts.push(
+          `Uyga olib ketildi: ${formatCurrency(takeHomeNum, selectedTakeHomeCb.currency)}`
+        );
+      }
+      if (closeNote.trim()) noteParts.push(closeNote.trim());
+      const finalNote = noteParts.join(' · ').slice(0, 300);
 
       const snapshot = {
         status: 'closed' as const,
         closedBy: userName || 'Kassir',
         closedAtIso: nowIso,
-        salesCount: Math.max(0, todaySummary.salesCount),
-        totalSales: Math.max(0, todaySummary.totalSales),
-        totalIncome: Math.max(0, todaySummary.totalIncome),
-        totalExpense: Math.max(0, todaySummary.totalExpense),
-        paidCash: Math.max(0, todaySummary.paidCash),
-        paidCard: Math.max(0, todaySummary.paidCard),
-        paidOnline: Math.max(0, todaySummary.paidOnline),
-        paidTransfer: Math.max(0, todaySummary.paidTransfer),
-        debtAdded: Math.max(0, todaySummary.debtAdded),
-        closingBalance: totalBalanceUzs,
-        note: shiftNote.trim().slice(0, 300),
+        salesCount: Math.max(0, shiftStats.salesCount),
+        totalSales: Math.max(0, shiftStats.totalSales),
+        totalIncome: Math.max(0, shiftStats.totalIncome),
+        totalExpense: Math.max(0, shiftStats.totalExpense + takeHomeUzs),
+        paidCash: Math.max(0, shiftStats.paidCash),
+        paidCard: Math.max(0, shiftStats.paidCard),
+        paidOnline: Math.max(0, shiftStats.paidOnline),
+        paidTransfer: Math.max(0, shiftStats.paidTransfer),
+        debtAdded: Math.max(0, shiftStats.debtAdded),
+        closingBalance: finalClosingBalance,
+        note: finalNote,
         updatedAt: tsNow(),
       };
 
-      if (existingOpen) {
-        await dataUpdateDoc('cashboxShifts', existingOpen.id, snapshot);
+      // 2) Close the shift permanently in Firestore (synced across ALL devices!)
+      if (activeOpenShift) {
+        await dataUpdateDoc('cashboxShifts', activeOpenShift.id, snapshot);
       } else {
         const countToday = cashboxShifts.filter((s) => s.dateKey === todayKey).length;
-        const shiftId = createId(`shift_${todayKey.replace(/-/g, '')}`);
-        await dataSetDoc('cashboxShifts', shiftId, {
+        await dataSetDoc('cashboxShifts', targetShiftId, {
           ownerId,
           dateKey: todayKey,
           shiftLabel: `${formatUzDate(todayKey)} · Smena #${countToday + 1}`,
@@ -424,8 +558,15 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
           ...snapshot,
         });
       }
-      setShiftNote('');
-      showSuccess(`${formatUzDate(todayKey)} kassasi muvaffaqiyatli yopildi va tarixga saqlandi`);
+
+      setCloseModalOpen(false);
+      setTakeHomeInput('');
+      setCloseNote('');
+      showSuccess(
+        takeHomeNum > 0
+          ? `Kassa yopildi! ${formatUZS(takeHomeUzs)} ayirildi, qoldiq: ${formatUZS(finalClosingBalance)}`
+          : `Kassa yopildi va Tarixga saqlandi!`
+      );
     } catch (err) {
       showError(err, 'Kassani yopishda xatolik');
     } finally {
@@ -433,17 +574,16 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
     }
   };
 
-  const handleOpenNewShift = async (targetDateKey?: string) => {
-    const dk = targetDateKey || todayKey;
+  const handleConfirmOpenNewShift = async () => {
     setBusy(true);
     try {
       const nowIso = new Date().toISOString();
-      const countForDay = cashboxShifts.filter((s) => s.dateKey === dk).length;
-      const shiftId = createId(`shift_${dk.replace(/-/g, '')}`);
+      const countToday = cashboxShifts.filter((s) => s.dateKey === todayKey).length;
+      const shiftId = createId(`shift_${todayKey.replace(/-/g, '')}`);
       await dataSetDoc('cashboxShifts', shiftId, {
         ownerId,
-        dateKey: dk,
-        shiftLabel: `${formatUzDate(dk)} · Smena #${countForDay + 1}`,
+        dateKey: todayKey,
+        shiftLabel: `${formatUzDate(todayKey)} · Smena #${countToday + 1}`,
         status: 'open',
         openedBy: userName || 'Kassir',
         closedBy: '',
@@ -464,7 +604,8 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
         createdAt: tsNow(),
         updatedAt: tsNow(),
       });
-      showSuccess('Yangi kassa smenasi ochildi! Endi savdo qilishingiz mumkin.');
+      setOpenModalOpen(false);
+      showSuccess('Yangi kassa ochildi! Bugungi savdolar shu kassada yig‘iladi.');
     } catch (err) {
       showError(err, 'Yangi kassa ochishda xatolik');
     } finally {
@@ -479,7 +620,8 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
         status: 'open',
         updatedAt: tsNow(),
       });
-      showSuccess(`${shift.shiftLabel} qayta ochildi (tahrirlash uchun)`);
+      setHistoryOpen(false);
+      showSuccess(`${shift.shiftLabel} qayta ochildi`);
     } catch (err) {
       showError(err, 'Xatolik');
     } finally {
@@ -495,7 +637,7 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
         updatedAt: tsNow(),
       });
       setEditingShiftId(null);
-      showSuccess('Smena izohi yangilandi');
+      showSuccess('Izoh yangilandi');
     } catch (err) {
       showError(err, 'Xatolik');
     } finally {
@@ -531,7 +673,6 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
     }
     setBusy(true);
     try {
-      // If editing an existing entry, compute post-reversal balances so we never overwrite the reversal with stale state
       let adjustedFromCb = fromCb;
       let adjustedToCb = toCb;
       if (editingTx) {
@@ -678,9 +819,11 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
     }
   };
 
+  const headerLabel = activeCashbox ? activeCashbox.name : `Kassa · ${userName}`;
+
   return (
     <div className="min-h-screen bg-[#F2F3F5] flex flex-col relative">
-      {/* Electric Royal Blue Cashbox Header */}
+      {/* Simple Clean Header */}
       <header className="sticky top-0 z-30 bg-[#0A3EFF] text-white shadow-xs no-print">
         <div className="h-14 px-2 sm:px-4 flex items-center justify-between gap-1">
           {searchOpen ? (
@@ -700,7 +843,7 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
                 autoFocus
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}
-                placeholder="Tranzaksiya qidirish..."
+                placeholder="Shu kassadan qidirish..."
                 className="flex-1 bg-white/15 placeholder:text-white/75 text-white text-sm px-3 py-2 rounded-lg focus:outline-none"
               />
             </div>
@@ -718,9 +861,9 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setCbDropdownOpen((v) => !v)}
-                  className="flex items-center gap-1 text-[17px] font-semibold truncate cursor-pointer py-1"
+                  className="flex items-center gap-1 text-[16px] font-semibold truncate cursor-pointer py-1"
                 >
-                  <span className="truncate max-w-[165px] sm:max-w-[300px]">{headerLabel}</span>
+                  <span className="truncate max-w-[160px] sm:max-w-[280px]">{headerLabel}</span>
                   <ChevronDown className="w-4 h-4 shrink-0" />
                 </button>
 
@@ -761,24 +904,20 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
                 )}
               </div>
 
-              <div className="flex items-center shrink-0 relative">
+              <div className="flex items-center gap-0.5 shrink-0 relative">
                 <button
                   type="button"
-                  onClick={() => {
-                    setDailyTab('today');
-                    setDailyModalOpen(true);
-                  }}
-                  title="Kunlik kassa va tarix"
-                  aria-label="Kunlik kassa va tarix"
-                  className="w-10 h-10 flex items-center justify-center rounded-full hover:bg-white/15 cursor-pointer"
+                  onClick={() => setHistoryOpen(true)}
+                  className="h-9 px-2.5 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
                 >
-                  <CalendarDays className="w-5 h-5" />
+                  <History className="w-4 h-4" />
+                  <span>Tarix</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setSearchOpen(true)}
                   aria-label="Qidirish"
-                  className="w-10 h-10 flex items-center justify-center rounded-full hover:bg-white/15 cursor-pointer"
+                  className="w-9 h-9 flex items-center justify-center rounded-full hover:bg-white/15 cursor-pointer"
                 >
                   <Search className="w-5 h-5" />
                 </button>
@@ -786,34 +925,22 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
                   type="button"
                   onClick={() => setMoreOpen((v) => !v)}
                   aria-label="Boshqa amallar"
-                  className="w-10 h-10 flex items-center justify-center rounded-full hover:bg-white/15 cursor-pointer"
+                  className="w-9 h-9 flex items-center justify-center rounded-full hover:bg-white/15 cursor-pointer"
                 >
                   <MoreVertical className="w-5 h-5" />
                 </button>
 
                 {moreOpen && (
-                  <div className="absolute right-0 top-12 w-52 bg-white text-slate-900 rounded-xl border border-slate-200 shadow-xl py-1.5 z-50 text-xs">
+                  <div className="absolute right-0 top-12 w-48 bg-white text-slate-900 rounded-xl border border-slate-200 shadow-xl py-1.5 z-50 text-xs">
                     <button
                       type="button"
                       onClick={() => {
-                        setDailyTab('today');
-                        setDailyModalOpen(true);
+                        setHistoryOpen(true);
                         setMoreOpen(false);
                       }}
-                      className="w-full px-4 py-2.5 text-left hover:bg-slate-50 cursor-pointer font-medium text-[#0A3EFF]"
+                      className="w-full px-4 py-2.5 text-left hover:bg-slate-50 cursor-pointer font-medium"
                     >
-                      Bugungi kassa / Yopish
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDailyTab('history');
-                        setDailyModalOpen(true);
-                        setMoreOpen(false);
-                      }}
-                      className="w-full px-4 py-2.5 text-left hover:bg-slate-50 cursor-pointer"
-                    >
-                      Kassa tarixi (kunlik)
+                      Oldingi kassalar (Tarix)
                     </button>
                     <button
                       type="button"
@@ -837,16 +964,6 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
                     >
                       Yangi kassa qo&apos;shish
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        window.print();
-                      }}
-                      className="w-full px-4 py-2.5 text-left hover:bg-slate-50 cursor-pointer"
-                    >
-                      Chop etish
-                    </button>
                   </div>
                 )}
               </div>
@@ -854,7 +971,7 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
           )}
         </div>
 
-        {/* Exact 4 Tabs: Hammasi | Kirim | Xarajat | Ayirboshlash */}
+        {/* Clean 4 Tabs for ACTIVE SHIFT ONLY */}
         <div className="grid grid-cols-4 text-[13px] font-medium">
           {(
             [
@@ -870,7 +987,7 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`py-3 text-center transition-colors relative cursor-pointer ${
+                className={`py-2.5 text-center transition-colors relative cursor-pointer ${
                   active ? 'text-white font-semibold' : 'text-white/80 hover:text-white'
                 }`}
               >
@@ -884,298 +1001,312 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
         </div>
       </header>
 
-      {/* Content */}
-      <div className="flex-1 pb-24 no-print">
-        {/* Current Balance + Daily Shift Control Strip */}
-        <div className="bg-white border-b border-slate-200 px-3 sm:px-4 py-2.5 space-y-2">
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-slate-500">
-              {activeCashbox ? activeCashbox.name : 'Umumiy kassa balansi'}:
-            </span>
-            <span className="font-mono font-bold text-[#0A3EFF] text-sm">
-              {activeCashbox
-                ? formatCurrency(activeCashbox.balance, activeCashbox.currency)
-                : formatUZS(totalBalanceUzs)}
-            </span>
+      {/* Main Content — ONLY CURRENT SHIFT (yesterday NEVER mixes here!) */}
+      <div className="flex-1 pb-24 px-3 pt-3 space-y-3 no-print">
+        {/* Simple Active Cashbox Summary Card */}
+        <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-2xs space-y-3">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                {isShiftClosed ? (
+                  <Lock className="w-4 h-4 text-amber-600 shrink-0" />
+                ) : (
+                  <Unlock className="w-4 h-4 text-emerald-600 shrink-0" />
+                )}
+                <p className="text-sm font-bold text-slate-900 truncate">
+                  {activeOpenShift
+                    ? activeOpenShift.shiftLabel
+                    : isShiftClosed
+                    ? 'Kassa yopilgan'
+                    : `Bugungi kassa (${formatUzDate(todayKey)})`}
+                </p>
+              </div>
+              <p className="text-[11.5px] text-slate-500 mt-0.5">
+                {activeOpenShift
+                  ? `Ochildi: ${getTimeStr(toDateObj(activeOpenShift.createdAt))} · Faqat shu kassa`
+                  : isShiftClosed
+                  ? `Oldingi kassa Tarixda saqlangan`
+                  : `Bugun: ${formatUzDate(todayKey)} · Kechagilar Tarixda`}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => (isShiftClosed ? setOpenModalOpen(true) : openCloseModal())}
+              className={`px-3.5 py-2 rounded-xl text-white text-xs font-bold shrink-0 cursor-pointer transition-colors ${
+                isShiftClosed
+                  ? 'bg-[#0A3EFF] hover:bg-[#0832D6]'
+                  : 'bg-slate-900 hover:bg-slate-800'
+              }`}
+            >
+              {isShiftClosed ? 'Yangi kassa ochish' : 'Kassani yopish'}
+            </button>
           </div>
 
-          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100">
-            <div className="flex items-center gap-1.5 text-[11.5px] min-w-0">
-              {isTodayClosed ? (
-                <span className="inline-flex items-center gap-1 font-semibold text-amber-700 truncate">
-                  <Lock className="w-3.5 h-3.5 shrink-0" />
-                  Bugungi kassa yopilgan ({formatUzDate(todayKey)})
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 truncate">
-                  <Unlock className="w-3.5 h-3.5 shrink-0" />
-                  Bugun ochiq · {todaySummary?.salesCount || 0} chek ·{' '}
-                  {formatUZS(todaySummary?.totalSales || 0)}
-                </span>
-              )}
+          <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 text-center">
+            <div className="rounded-xl bg-emerald-50/70 py-2 px-1">
+              <p className="text-[10.5px] text-emerald-800">Kirim</p>
+              <p className="text-xs font-mono font-bold text-emerald-700 mt-0.5 truncate">
+                {new Intl.NumberFormat('en-US').format(Math.round(shiftStats.totalIncome))}
+              </p>
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setDailyTab('history');
-                  setDailyModalOpen(true);
-                }}
-                className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-[11px] font-semibold cursor-pointer"
-              >
-                Tarix
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setDailyTab('today');
-                  setDailyModalOpen(true);
-                }}
-                className={`px-2.5 py-1 rounded-lg text-white text-[11px] font-semibold cursor-pointer ${
-                  isTodayClosed
-                    ? 'bg-[#0A3EFF] hover:bg-[#0832D6]'
-                    : 'bg-slate-900 hover:bg-slate-800'
-                }`}
-              >
-                {isTodayClosed ? 'Yangi kassa' : 'Kassani yopish'}
-              </button>
+            <div className="rounded-xl bg-rose-50/70 py-2 px-1">
+              <p className="text-[10.5px] text-rose-800">Chiqim</p>
+              <p className="text-xs font-mono font-bold text-rose-700 mt-0.5 truncate">
+                {new Intl.NumberFormat('en-US').format(Math.round(shiftStats.totalExpense))}
+              </p>
+            </div>
+            <div className="rounded-xl bg-blue-50/80 py-2 px-1">
+              <p className="text-[10.5px] text-[#0A3EFF]">Kassada bor</p>
+              <p className="text-xs font-mono font-bold text-[#0A3EFF] mt-0.5 truncate">
+                {activeCashbox
+                  ? formatCurrency(activeCashbox.balance, activeCashbox.currency)
+                  : new Intl.NumberFormat('en-US').format(Math.round(totalBalanceUzs))}
+              </p>
             </div>
           </div>
+
+          {activeOpenShift && activeOpenShift.openingBalance > 0 && (
+            <p className="text-[11px] text-slate-500 text-center">
+              Yangi kassa boshlang‘ich qoldig‘i:{' '}
+              <strong className="font-mono text-slate-700">
+                {formatUZS(activeOpenShift.openingBalance)}
+              </strong>
+            </p>
+          )}
         </div>
 
-        {/* Date-grouped Cashbox List — split-payment sales grouped inside distinct bordered cards */}
-        {groupedByDate.length === 0 ? (
-          <div className="py-16 text-center text-sm text-slate-400">
-            Operatsiyalar yo&apos;q (0 so&apos;m)
+        {/* Closed shift empty state (calm & crystal clear) */}
+        {isShiftClosed && activeEntries.length === 0 ? (
+          <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-3">
+            <Wallet className="w-10 h-10 text-slate-300 mx-auto" />
+            <div className="space-y-1">
+              <p className="text-sm font-bold text-slate-800">Oldingi kassa yopilgan</p>
+              <p className="text-xs text-slate-500">
+                Kechagi va oldingi barcha savdolar <strong>Tarix</strong> bo‘limida doimiy saqlangan.
+                Ertasi kungi savdoni boshlash uchun yangi kassa oching.
+              </p>
+            </div>
+            <div className="text-xs bg-slate-50 rounded-xl px-4 py-2.5 inline-block border border-slate-200">
+              Hozir kassada qolgan pul:{' '}
+              <strong className="font-mono text-[#0A3EFF]">{formatUZS(totalBalanceUzs)}</strong>
+            </div>
+            <div className="flex items-center justify-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setOpenModalOpen(true)}
+                className="px-5 py-2.5 rounded-xl bg-[#0A3EFF] hover:bg-[#0832D6] text-white text-xs font-bold cursor-pointer"
+              >
+                Yangi kassa ochish
+              </button>
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(true)}
+                className="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer"
+              >
+                Tarixni ko&apos;rish
+              </button>
+            </div>
+          </div>
+        ) : activeEntries.length === 0 ? (
+          <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center space-y-2">
+            <p className="text-sm font-semibold text-slate-600">
+              Bu kassada hali operatsiya yo&apos;q (0 so&apos;m)
+            </p>
+            <p className="text-xs text-slate-400">
+              Yangi sotuv yoki kirim/xarajat qilsangiz shu yerda ko&apos;rinadi. Oldingi kunlar —{' '}
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(true)}
+                className="text-[#0A3EFF] font-semibold underline cursor-pointer"
+              >
+                Tarix
+              </button>{' '}
+              bo&apos;limida.
+            </p>
           </div>
         ) : (
-          groupedByDate.map(({ dateKey, entries, dayIncome, dayExpense }) => (
-            <div key={dateKey} className="px-2.5 sm:px-3 pt-4 space-y-2.5">
-              {/* Date Heading + Daily Totals */}
-              <div className="flex items-center justify-between px-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDailyTab('history');
-                    setExpandedDateKey(dateKey);
-                    setDailyModalOpen(true);
-                  }}
-                  className="text-[13px] font-bold text-[#1442E6] hover:underline cursor-pointer"
-                >
-                  {formatUzDate(dateKey)}{' '}
-                  {dateKey === todayKey ? '(Bugun)' : ''}
-                </button>
-                <div className="text-[11px] font-mono space-x-2">
-                  {dayIncome > 0 && (
-                    <span className="text-emerald-700 font-semibold">
-                      +{new Intl.NumberFormat('en-US').format(Math.round(dayIncome))}
-                    </span>
-                  )}
-                  {dayExpense > 0 && (
-                    <span className="text-rose-600 font-semibold">
-                      -{new Intl.NumberFormat('en-US').format(Math.round(dayExpense))}
-                    </span>
-                  )}
-                </div>
-              </div>
+          <div className="space-y-2.5">
+            {isShiftClosed && (
+              <p className="text-[11px] font-semibold text-amber-700 px-1">
+                Kassa yopilgandan keyin qilingan operatsiyalar (yangi kassa oching):
+              </p>
+            )}
+            {activeEntries.map((entry) => {
+              if (entry.kind === 'sale_group') {
+                const isSplit =
+                  entry.items.length > 1 || (entry.sale && entry.sale.debtAdded > 0);
+                const sale = entry.sale;
+                const receiptCode =
+                  sale?.receiptNumber ||
+                  entry.items[0].description.split(' ')[0] ||
+                  entry.referenceId.slice(-6);
+                const customerLabel = sale?.customerName || 'Umumiy xaridor';
+                const saleGrandTotal = sale ? sale.totalAmount : entry.totalAmount;
 
-              <div className="space-y-2.5">
-                {entries.map((entry) => {
-                  // === SALE GROUP CARD (visually separates each sale & all split payments!) ===
-                  if (entry.kind === 'sale_group') {
-                    const isSplit =
-                      entry.items.length > 1 || (entry.sale && entry.sale.debtAdded > 0);
-                    const sale = entry.sale;
-                    const receiptCode = sale?.receiptNumber || entry.items[0].description.split(' ')[0] || entry.referenceId.slice(-6);
-                    const customerLabel = sale?.customerName || 'Umumiy xaridor';
-                    const saleGrandTotal = sale ? sale.totalAmount : entry.totalAmount;
-
-                    return (
-                      <div
-                        key={entry.key}
-                        className={`bg-white rounded-xl border overflow-hidden shadow-2xs ${
-                          isSplit
-                            ? 'border-[#0A3EFF]/35 border-l-4 border-l-[#0A3EFF]'
-                            : 'border-slate-200 border-l-4 border-l-emerald-500'
-                        }`}
-                      >
-                        {/* Header row */}
-                        <div className="px-3.5 py-2.5 bg-slate-50/70 border-b border-slate-100 flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="text-[13px] font-bold text-[#1442E6]">
-                                № {receiptCode}
-                              </span>
-                              {isSplit && (
-                                <span className="text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-[#E9EDFF] text-[#0A3EFF]">
-                                  Aralash to&apos;lov
-                                </span>
-                              )}
-                              {sale?.status === 'returned' && (
-                                <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-rose-100 text-rose-700">
-                                  Qaytarilgan
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-[12px] text-slate-600 truncate">
-                              {customerLabel} · {getTimeStr(entry.createdAt)}
-                            </p>
-                          </div>
-                          {sale && (
-                            <button
-                              type="button"
-                              onClick={() => setSelectedSale(sale)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-semibold text-slate-700 hover:border-[#0A3EFF] hover:text-[#0A3EFF] cursor-pointer shrink-0"
-                            >
-                              <Printer className="w-3.5 h-3.5" />
-                              Chek
-                            </button>
+                return (
+                  <div
+                    key={entry.key}
+                    className={`bg-white rounded-xl border overflow-hidden shadow-2xs ${
+                      isSplit
+                        ? 'border-[#0A3EFF]/35 border-l-4 border-l-[#0A3EFF]'
+                        : 'border-slate-200 border-l-4 border-l-emerald-500'
+                    }`}
+                  >
+                    <div className="px-3.5 py-2.5 bg-slate-50/70 border-b border-slate-100 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-[13px] font-bold text-[#1442E6]">
+                            № {receiptCode}
+                          </span>
+                          {isSplit && (
+                            <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-[#E9EDFF] text-[#0A3EFF]">
+                              Aralash to&apos;lov
+                            </span>
+                          )}
+                          {sale?.status === 'returned' && (
+                            <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-rose-100 text-rose-700">
+                              Qaytarilgan
+                            </span>
                           )}
                         </div>
-
-                        {/* Individual Payment Lines */}
-                        <div className="divide-y divide-slate-100">
-                          {entry.items.map((tx) => {
-                            const cb = cashboxes.find((c) => c.id === tx.cashboxId);
-                            const methodLabel = getCashboxTypeLabel(cb, tx);
-                            const formattedNum = new Intl.NumberFormat('en-US').format(
-                              Math.round(tx.amount)
-                            );
-                            return (
-                              <div
-                                key={tx.id}
-                                className="px-3.5 py-2 flex items-center justify-between gap-2 text-[13px]"
-                              >
-                                <div className="flex items-center gap-2 min-w-0">
-                                  <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
-                                  <span className="font-medium text-slate-800 truncate">
-                                    {methodLabel}
-                                  </span>
-                                </div>
-                                <div className="flex items-center gap-2 shrink-0">
-                                  <span className="font-mono font-semibold text-emerald-700">
-                                    so&apos;m {formattedNum}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteTx(tx)}
-                                    disabled={busy}
-                                    aria-label="O'chirish"
-                                    className="text-slate-300 hover:text-rose-600 cursor-pointer"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </div>
-                            );
-                          })}
-
-                          {sale && sale.debtAdded > 0 && (
-                            <div className="px-3.5 py-2 flex items-center justify-between gap-2 text-[13px] bg-amber-50/40">
-                              <div className="flex items-center gap-2">
-                                <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
-                                <span className="font-medium text-amber-800">Nasiya (qarz)</span>
-                              </div>
-                              <span className="font-mono font-semibold text-amber-700">
-                                so&apos;m {new Intl.NumberFormat('en-US').format(Math.round(sale.debtAdded))}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Total Footer */}
-                        <div className="px-3.5 py-2 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-[13px]">
-                          <span className="font-semibold text-slate-600">
-                            {isSplit ? 'Umumiy savdo summasi:' : 'Jami:'}
-                          </span>
-                          <span className="font-mono font-bold text-[#0A3EFF]">
-                            {formatUZS(saleGrandTotal)}
-                          </span>
-                        </div>
+                        <p className="text-[12px] text-slate-600 truncate">
+                          {customerLabel} · {getTimeStr(entry.createdAt)}
+                        </p>
                       </div>
-                    );
-                  }
-
-                  // === SINGLE TRANSACTION CARD ===
-                  const tx = entry.items[0];
-                  const cb = cashboxes.find((c) => c.id === tx.cashboxId);
-                  const txNum = tx.referenceId || tx.id.slice(-6);
-                  const typeLabel =
-                    tx.type === 'income'
-                      ? 'Kirim'
-                      : tx.type === 'expense'
-                      ? 'Xarajat'
-                      : 'Ayirboshlash';
-                  const amountColor =
-                    tx.type === 'income'
-                      ? 'text-emerald-600'
-                      : tx.type === 'expense'
-                      ? 'text-rose-600'
-                      : 'text-[#0A3EFF]';
-                  const cornerColor =
-                    tx.type === 'income'
-                      ? 'border-t-emerald-500'
-                      : tx.type === 'expense'
-                      ? 'border-t-rose-500'
-                      : 'border-t-[#0A3EFF]';
-                  const formattedNum = new Intl.NumberFormat('en-US').format(Math.round(tx.amount));
-
-                  return (
-                    <div
-                      key={entry.key}
-                      className="relative bg-white rounded-xl border border-slate-200 px-4 py-3.5 flex flex-col gap-1 shadow-2xs overflow-hidden"
-                    >
-                      <span
-                        aria-hidden="true"
-                        className={`absolute top-0 left-0 w-0 h-0 border-t-[15px] border-r-[15px] ${cornerColor} border-r-transparent`}
-                      />
-                      <div className="flex items-center justify-between text-[12.5px] pl-1">
-                        <span className="text-[#1442E6] font-medium">№ {txNum.slice(-6)}</span>
-                        <span className="text-emerald-600 font-medium">Bajarilgan</span>
-                      </div>
-                      <div className="flex items-center justify-between gap-3 pl-1">
-                        <span className="text-[14.5px] text-slate-900 truncate">
-                          {tx.description || tx.category}
-                        </span>
-                        <span className="text-[13.5px] font-medium shrink-0 whitespace-nowrap">
-                          <span className={`font-mono font-semibold ${amountColor}`}>
-                            so&apos;m {formattedNum}
-                          </span>
-                          <span className="text-slate-300 mx-1">|</span>
-                          <span className="text-slate-800">{getCashboxTypeLabel(cb, tx)}</span>
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between pl-1 pt-0.5">
-                        <div className="flex items-center gap-3">
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditTx(tx)}
-                            disabled={busy}
-                            className="text-slate-400 hover:text-[#0A3EFF] cursor-pointer"
-                            aria-label="Tahrirlash"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteTx(tx)}
-                            disabled={busy}
-                            className="text-slate-300 hover:text-rose-600 cursor-pointer"
-                            aria-label="O'chirish"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                        <span className="text-[11.5px] text-slate-400">
-                          {typeLabel} · {getTimeStr(toDateObj(tx.createdAt))}
-                        </span>
-                      </div>
+                      {sale && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedSale(sale)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-semibold text-slate-700 hover:border-[#0A3EFF] hover:text-[#0A3EFF] cursor-pointer shrink-0"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          Chek
+                        </button>
+                      )}
                     </div>
-                  );
-                })}
-              </div>
-            </div>
-          ))
+
+                    <div className="divide-y divide-slate-100">
+                      {entry.items.map((tx) => {
+                        const cb = cashboxes.find((c) => c.id === tx.cashboxId);
+                        const methodLabel = getCashboxTypeLabel(cb, tx);
+                        const formattedNum = new Intl.NumberFormat('en-US').format(
+                          Math.round(tx.amount)
+                        );
+                        return (
+                          <div
+                            key={tx.id}
+                            className="px-3.5 py-2 flex items-center justify-between gap-2 text-[13px]"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                              <span className="font-medium text-slate-800 truncate">
+                                {methodLabel}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="font-mono font-semibold text-emerald-700">
+                                {formattedNum} so&apos;m
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteTx(tx)}
+                                disabled={busy}
+                                aria-label="O'chirish"
+                                className="text-slate-300 hover:text-rose-600 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                      {sale && sale.debtAdded > 0 && (
+                        <div className="px-3.5 py-2 flex items-center justify-between gap-2 text-[13px] bg-amber-50/40">
+                          <div className="flex items-center gap-2">
+                            <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
+                            <span className="font-medium text-amber-800">Nasiya (qarz)</span>
+                          </div>
+                          <span className="font-mono font-semibold text-amber-700">
+                            {new Intl.NumberFormat('en-US').format(Math.round(sale.debtAdded))}{' '}
+                            so&apos;m
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="px-3.5 py-2 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-[13px]">
+                      <span className="font-semibold text-slate-600">Umumiy summa:</span>
+                      <span className="font-mono font-bold text-[#0A3EFF]">
+                        {formatUZS(saleGrandTotal)}
+                      </span>
+                    </div>
+                  </div>
+                );
+              }
+
+              const tx = entry.items[0];
+              const cb = cashboxes.find((c) => c.id === tx.cashboxId);
+              const amountColor =
+                tx.type === 'income'
+                  ? 'text-emerald-600'
+                  : tx.type === 'expense'
+                  ? 'text-rose-600'
+                  : 'text-[#0A3EFF]';
+              const cornerColor =
+                tx.type === 'income'
+                  ? 'border-t-emerald-500'
+                  : tx.type === 'expense'
+                  ? 'border-t-rose-500'
+                  : 'border-t-[#0A3EFF]';
+              const formattedNum = new Intl.NumberFormat('en-US').format(Math.round(tx.amount));
+
+              return (
+                <div
+                  key={entry.key}
+                  className="relative bg-white rounded-xl border border-slate-200 px-4 py-3 flex flex-col gap-1 shadow-2xs overflow-hidden"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`absolute top-0 left-0 w-0 h-0 border-t-[14px] border-r-[14px] ${cornerColor} border-r-transparent`}
+                  />
+                  <div className="flex items-center justify-between gap-3 pl-1">
+                    <span className="text-[14px] font-medium text-slate-900 truncate">
+                      {tx.description || tx.category}
+                    </span>
+                    <span className={`text-[13.5px] font-mono font-bold shrink-0 ${amountColor}`}>
+                      {tx.type === 'expense' ? '-' : '+'}
+                      {formattedNum} so&apos;m
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between pl-1 pt-0.5 text-[11.5px] text-slate-400">
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEditTx(tx)}
+                        disabled={busy}
+                        className="text-slate-400 hover:text-[#0A3EFF] cursor-pointer"
+                        aria-label="Tahrirlash"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteTx(tx)}
+                        disabled={busy}
+                        className="text-slate-300 hover:text-rose-600 cursor-pointer"
+                        aria-label="O'chirish"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <span>
+                      {getCashboxTypeLabel(cb, tx)} · {getTimeStr(toDateObj(tx.createdAt))}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         )}
       </div>
 
@@ -1196,390 +1327,384 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
         <Plus className="w-7 h-7 stroke-[2.2]" />
       </button>
 
-      {/* === DAILY CASHBOX CLOSING / OPENING & PERMANENT HISTORY MODAL === */}
-      {dailyModalOpen && (
+      {/* === SIMPLE CLOSE SHIFT MODAL (WITH "UYGA OLIB KETISH" WITHDRAWAL) === */}
+      {closeModalOpen && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 sm:p-4 no-print">
-          <div className="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl max-h-[92vh] flex flex-col border border-slate-200 overflow-hidden shadow-2xl">
-            {/* Modal Header */}
-            <div className="bg-[#0A3EFF] text-white px-4 py-3 flex items-center justify-between shrink-0">
+          <form
+            onSubmit={handleConfirmCloseShift}
+            className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl max-h-[92vh] overflow-y-auto p-5 space-y-4 border border-slate-200 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
               <div>
-                <h3 className="text-base font-bold">Kunlik kassa va tarix</h3>
-                <p className="text-[11px] text-white/80">
-                  Har bir kun alohida saqlanadi (barcha qurilmalarda sinxron)
+                <h3 className="text-base font-bold text-slate-900">Kassani yopish</h3>
+                <p className="text-[11.5px] text-slate-500">
+                  {activeOpenShift?.shiftLabel || formatUzDate(todayKey)}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setDailyModalOpen(false)}
+                onClick={() => setCloseModalOpen(false)}
+                className="p-1 text-slate-400 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Today's Simple Totals */}
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div className="p-3 rounded-xl bg-blue-50 border border-blue-100">
+                <p className="text-slate-600">Jami savdo ({shiftStats.salesCount} chek)</p>
+                <p className="text-sm font-mono font-bold text-[#0A3EFF] mt-0.5">
+                  {formatUZS(shiftStats.totalSales)}
+                </p>
+              </div>
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-100">
+                <p className="text-slate-600">Kirim / Chiqim</p>
+                <p className="text-[12px] font-mono font-bold text-emerald-700 mt-0.5">
+                  +{new Intl.NumberFormat('en-US').format(Math.round(shiftStats.totalIncome))} / -
+                  {new Intl.NumberFormat('en-US').format(Math.round(shiftStats.totalExpense))}
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 divide-y divide-slate-100 text-xs">
+              <div className="px-3.5 py-2 flex justify-between">
+                <span className="text-slate-600">Naqd</span>
+                <span className="font-mono font-semibold">{formatUZS(shiftStats.paidCash)}</span>
+              </div>
+              <div className="px-3.5 py-2 flex justify-between">
+                <span className="text-slate-600">Terminal</span>
+                <span className="font-mono font-semibold">{formatUZS(shiftStats.paidCard)}</span>
+              </div>
+              <div className="px-3.5 py-2 flex justify-between">
+                <span className="text-slate-600">Click / Payme / Onlayn</span>
+                <span className="font-mono font-semibold">{formatUZS(shiftStats.paidOnline)}</span>
+              </div>
+              <div className="px-3.5 py-2 flex justify-between">
+                <span className="text-slate-600">Bank o&apos;tkazma</span>
+                <span className="font-mono font-semibold">{formatUZS(shiftStats.paidTransfer)}</span>
+              </div>
+              {shiftStats.debtAdded > 0 && (
+                <div className="px-3.5 py-2 flex justify-between text-amber-700">
+                  <span>Nasiya</span>
+                  <span className="font-mono font-semibold">{formatUZS(shiftStats.debtAdded)}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Take-Home Money Deduction Section */}
+            <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-bold text-slate-900">Uyga olib ketish (kassadan ayirish)</p>
+                <button
+                  type="button"
+                  onClick={() => setTakeHomeInput(String(Math.max(0, cbCurrentBal)))}
+                  className="text-[11px] font-semibold text-[#0A3EFF] hover:underline cursor-pointer"
+                >
+                  Hammasini olish
+                </button>
+              </div>
+              <select
+                value={selectedTakeHomeCb?.id || ''}
+                onChange={(e) => setTakeHomeCbId(e.target.value)}
+                className="w-full px-3 py-2 bg-white border border-amber-200 rounded-lg text-xs"
+              >
+                {cashboxes.map((cb) => (
+                  <option key={cb.id} value={cb.id}>
+                    {cb.name} ({formatCurrency(cb.balance, cb.currency)})
+                  </option>
+                ))}
+              </select>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={takeHomeInput}
+                  onChange={(e) => setTakeHomeInput(e.target.value.replace(/[^0-9]/g, ''))}
+                  placeholder="0 (uyga olmasangiz bo'sh qoldiring)"
+                  className="flex-1 px-3 py-2.5 bg-white border border-amber-300 rounded-lg text-sm font-mono font-semibold focus:outline-none focus:border-[#0A3EFF]"
+                />
+                {takeHomeNum > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setTakeHomeInput('')}
+                    className="px-2.5 py-2 text-slate-600 bg-white border border-slate-200 rounded-lg font-semibold cursor-pointer"
+                  >
+                    0
+                  </button>
+                )}
+              </div>
+              {selectedTakeHomeCb && (
+                <div className="space-y-1 pt-1 text-[11.5px] font-mono">
+                  <div className="flex justify-between text-slate-600">
+                    <span>Hozir bor:</span>
+                    <span>{formatCurrency(selectedTakeHomeCb.balance, selectedTakeHomeCb.currency)}</span>
+                  </div>
+                  <div className="flex justify-between text-rose-700">
+                    <span>Uyga olinadi:</span>
+                    <span>-{formatCurrency(takeHomeNum, selectedTakeHomeCb.currency)}</span>
+                  </div>
+                  <div className="flex justify-between font-bold text-emerald-800 border-t border-amber-200 pt-1">
+                    <span>Ertangi kassada qoladi:</span>
+                    <span>
+                      {formatCurrency(cbRemainingAfterTake, selectedTakeHomeCb.currency)}
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <input
+              type="text"
+              value={closeNote}
+              onChange={(e) => setCloseNote(e.target.value)}
+              placeholder="Izoh (ixtiyoriy)..."
+              className="w-full px-3 py-2.5 border border-slate-200 rounded-xl text-xs"
+            />
+
+            <button
+              type="submit"
+              disabled={busy}
+              className="w-full py-3 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Lock className="w-4 h-4" />
+              <span>{busy ? 'Yopilmoqda...' : 'Kassani yopish va saqlash'}</span>
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* === SIMPLE OPEN NEW SHIFT MODAL === */}
+      {openModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 no-print">
+          <div className="bg-white max-w-sm w-full rounded-2xl p-5 space-y-4 border border-slate-200 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900">Yangi kassa ochish</h3>
+              <button
+                type="button"
+                onClick={() => setOpenModalOpen(false)}
+                className="p-1 text-slate-400 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Yangi kassa <strong>toza (0 ta operatsiya)</strong> bilan boshlanadi. Kechagi va oldingi
+              smenalar aralashib ketmaydi — ular <strong>Tarix</strong> bo&apos;limida doimiy saqlanadi.
+            </p>
+            <div className="p-3.5 rounded-xl bg-blue-50 border border-blue-100 text-xs flex items-center justify-between">
+              <span className="text-slate-700 font-medium">Boshlang‘ich qoldiq:</span>
+              <span className="font-mono font-bold text-[#0A3EFF] text-sm">
+                {formatUZS(totalBalanceUzs)}
+              </span>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleConfirmOpenNewShift}
+                className="flex-1 py-2.5 rounded-xl bg-[#0A3EFF] hover:bg-[#0832D6] text-white text-sm font-bold cursor-pointer"
+              >
+                {busy ? 'Ochilmoqda...' : 'Ochish'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setOpenModalOpen(false)}
+                className="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold cursor-pointer"
+              >
+                Bekor
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* === SEPARATE HISTORY MODAL ("Tarix" — past days never mix with today!) === */}
+      {historyOpen && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/60 sm:p-4 no-print">
+          <div className="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl max-h-[92vh] flex flex-col border border-slate-200 overflow-hidden shadow-2xl">
+            <div className="bg-[#0A3EFF] text-white px-4 py-3 flex items-center justify-between shrink-0">
+              <div>
+                <h3 className="text-base font-bold">Kassa tarixi</h3>
+                <p className="text-[11px] text-white/80">
+                  Barcha kunlar alohida va doimiy saqlangan (o&apos;chib ketmaydi)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(false)}
                 className="p-1.5 rounded-full hover:bg-white/15 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {/* Modal Tabs */}
-            <div className="grid grid-cols-2 border-b border-slate-200 bg-slate-50 text-xs font-semibold shrink-0">
-              <button
-                type="button"
-                onClick={() => setDailyTab('today')}
-                className={`py-3 relative cursor-pointer ${
-                  dailyTab === 'today' ? 'text-[#0A3EFF] bg-white' : 'text-slate-500'
-                }`}
-              >
-                Bugungi kassa ({formatUzDate(todayKey)})
-                {dailyTab === 'today' && (
-                  <span className="absolute bottom-0 left-0 right-0 h-[3px] bg-[#0A3EFF]" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => setDailyTab('history')}
-                className={`py-3 relative cursor-pointer ${
-                  dailyTab === 'history' ? 'text-[#0A3EFF] bg-white' : 'text-slate-500'
-                }`}
-              >
-                Kassa tarixi ({dailyArchive.length} kun)
-                {dailyTab === 'history' && (
-                  <span className="absolute bottom-0 left-0 right-0 h-[3px] bg-[#0A3EFF]" />
-                )}
-              </button>
+            <div className="p-3 border-b border-slate-200 bg-slate-50 shrink-0">
+              <input
+                type="text"
+                value={historySearch}
+                onChange={(e) => setHistorySearch(e.target.value)}
+                placeholder="Sana (masalan 20.12.2026), chek yoki mijoz..."
+                className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs"
+              />
             </div>
 
-            {/* Modal Body */}
-            <div className="flex-1 overflow-y-auto p-4 space-y-4">
-              {dailyTab === 'today' && todaySummary && (
-                <>
-                  {/* Status Banner */}
-                  <div
-                    className={`rounded-xl p-3 border flex items-center justify-between gap-2 ${
-                      isTodayClosed
-                        ? 'bg-amber-50 border-amber-200 text-amber-900'
-                        : 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 text-xs font-semibold">
-                      {isTodayClosed ? (
-                        <CheckCircle2 className="w-4 h-4 text-amber-600 shrink-0" />
-                      ) : (
-                        <Unlock className="w-4 h-4 text-emerald-600 shrink-0" />
-                      )}
-                      <div>
-                        <p>{isTodayClosed ? 'Bugungi kassa yopilgan' : 'Bugungi kassa ochiq'}</p>
-                        {todaySummary.shift?.closedAtIso && isTodayClosed && (
-                          <p className="text-[11px] font-normal opacity-80">
-                            Yopildi: {todaySummary.shift.closedBy} ·{' '}
-                            {getTimeStr(new Date(todaySummary.shift.closedAtIso))}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                    <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded bg-white/80">
-                      {todaySummary.salesCount} chek
-                    </span>
-                  </div>
-
-                  {/* Summary Numbers */}
-                  <div className="grid grid-cols-2 gap-2.5 text-xs">
-                    <div className="p-3 rounded-xl bg-blue-50 border border-blue-100">
-                      <p className="text-slate-600">Jami savdo (obshiy)</p>
-                      <p className="text-base font-mono font-bold text-[#0A3EFF] mt-0.5">
-                        {formatUZS(todaySummary.totalSales)}
-                      </p>
-                    </div>
-                    <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-100">
-                      <p className="text-slate-600">Kirim jami</p>
-                      <p className="text-base font-mono font-bold text-emerald-700 mt-0.5">
-                        {formatUZS(todaySummary.totalIncome)}
-                      </p>
-                    </div>
-                    <div className="p-3 rounded-xl bg-rose-50 border border-rose-100">
-                      <p className="text-slate-600">Chiqim / Xarajat</p>
-                      <p className="text-base font-mono font-bold text-rose-700 mt-0.5">
-                        {formatUZS(todaySummary.totalExpense)}
-                      </p>
-                    </div>
-                    <div className="p-3 rounded-xl bg-slate-100 border border-slate-200">
-                      <p className="text-slate-600">Sof qoldiq (bugun)</p>
-                      <p className="text-base font-mono font-bold text-slate-900 mt-0.5">
-                        {formatUZS(todaySummary.totalIncome - todaySummary.totalExpense)}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Breakdown by Payment Method */}
-                  <div className="rounded-xl border border-slate-200 divide-y divide-slate-100 text-xs">
-                    <div className="px-3.5 py-2 bg-slate-50 font-semibold text-slate-700">
-                      To&apos;lov turlari bo&apos;yicha
-                    </div>
-                    <div className="px-3.5 py-2 flex justify-between">
-                      <span>Naqd</span>
-                      <span className="font-mono font-semibold">{formatUZS(todaySummary.paidCash)}</span>
-                    </div>
-                    <div className="px-3.5 py-2 flex justify-between">
-                      <span>Terminal</span>
-                      <span className="font-mono font-semibold">{formatUZS(todaySummary.paidCard)}</span>
-                    </div>
-                    <div className="px-3.5 py-2 flex justify-between">
-                      <span>Click / Payme / Onlayn</span>
-                      <span className="font-mono font-semibold">{formatUZS(todaySummary.paidOnline)}</span>
-                    </div>
-                    <div className="px-3.5 py-2 flex justify-between">
-                      <span>Bank o&apos;tkazma</span>
-                      <span className="font-mono font-semibold">{formatUZS(todaySummary.paidTransfer)}</span>
-                    </div>
-                    <div className="px-3.5 py-2 flex justify-between text-amber-700">
-                      <span>Nasiya</span>
-                      <span className="font-mono font-semibold">{formatUZS(todaySummary.debtAdded)}</span>
-                    </div>
-                  </div>
-
-                  {/* Today's Receipts List */}
-                  <div className="space-y-2">
-                    <p className="text-xs font-bold text-slate-700">
-                      Bugungi cheklar ({todaySummary.sales.length} ta)
-                    </p>
-                    {todaySummary.sales.length === 0 ? (
-                      <p className="text-xs text-slate-400 text-center py-4 border border-dashed border-slate-200 rounded-xl">
-                        Bugun hali savdo qilinmagan
-                      </p>
-                    ) : (
-                      <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl max-h-56 overflow-y-auto">
-                        {todaySummary.sales.map((s) => (
-                          <button
-                            key={s.id}
-                            type="button"
-                            onClick={() => setSelectedSale(s)}
-                            className="w-full px-3.5 py-2.5 flex items-center justify-between text-left hover:bg-slate-50 cursor-pointer text-xs"
-                          >
-                            <div className="min-w-0 pr-2">
-                              <p className="font-semibold text-slate-900 truncate">
-                                № {s.receiptNumber} · {s.customerName}
-                              </p>
-                              <p className="text-[11px] text-slate-500">
-                                {getTimeStr(toDateObj(s.createdAt))} · {s.items.length} xil
-                                {s.status === 'returned' ? ' · Qaytarilgan' : ''}
-                              </p>
-                            </div>
-                            <span className="font-mono font-bold text-[#0A3EFF] shrink-0">
-                              {formatUZS(s.totalAmount)}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Close or Open New Shift Actions */}
-                  {!isTodayClosed ? (
-                    <div className="space-y-2.5 pt-2 border-t border-slate-200">
-                      <input
-                        type="text"
-                        value={shiftNote}
-                        onChange={(e) => setShiftNote(e.target.value)}
-                        placeholder="Kassani yopish izohi (ixtiyoriy)..."
-                        className="w-full px-3 py-2.5 border border-slate-200 rounded-xl text-xs"
-                      />
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={handleCloseTodayShift}
-                        className="w-full py-3 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
-                      >
-                        <Lock className="w-4 h-4" />
-                        <span>{busy ? 'Yopilmoqda...' : 'Bugungi kassani yopish'}</span>
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="space-y-2 pt-2 border-t border-slate-200">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => handleOpenNewShift(todayKey)}
-                        className="w-full py-3 rounded-xl bg-[#0A3EFF] hover:bg-[#0832D6] disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
-                      >
-                        <Unlock className="w-4 h-4" />
-                        <span>{busy ? 'Ochilmoqda...' : 'Yangi kassa ochish'}</span>
-                      </button>
-                      {todaySummary.shift && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => handleReopenShift(todaySummary.shift!)}
-                          className="w-full py-2 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold flex items-center justify-center gap-1.5 hover:bg-slate-50 cursor-pointer"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                          <span>Oldingi smenani qayta ochish (tahrirlash)</span>
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </>
-              )}
-
-              {dailyTab === 'history' && (
-                <div className="space-y-3">
-                  {/* Search & Year Filter */}
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={historyFilter}
-                      onChange={(e) => setHistoryFilter(e.target.value)}
-                      placeholder="Sana (2025-12-01), chek yoki mijoz..."
-                      className="flex-1 px-3 py-2 border border-slate-200 rounded-xl text-xs"
-                    />
-                    <select
-                      value={historyYearFilter}
-                      onChange={(e) => setHistoryYearFilter(e.target.value)}
-                      className="px-2.5 py-2 border border-slate-200 rounded-xl text-xs bg-white font-mono"
+            <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
+              {filteredHistory.length === 0 ? (
+                <p className="text-center text-xs text-slate-400 py-10">Tarix hali bo&apos;sh</p>
+              ) : (
+                filteredHistory.map((day) => {
+                  const expanded = expandedKey === day.dateKey;
+                  const closedShift = day.shifts[0];
+                  return (
+                    <div
+                      key={day.dateKey}
+                      className="rounded-xl border border-slate-200 bg-white overflow-hidden"
                     >
-                      <option value="all">Barcha yil</option>
-                      {archiveYears.map((y) => (
-                        <option key={y} value={y}>
-                          {y}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  {filteredArchive.length === 0 ? (
-                    <p className="text-center text-xs text-slate-400 py-8">Tarix topilmadi</p>
-                  ) : (
-                    <div className="space-y-2.5">
-                      {filteredArchive.map((day) => {
-                        const expanded = expandedDateKey === day.dateKey;
-                        const isClosed = day.shift?.status === 'closed';
-                        return (
-                          <div
-                            key={day.dateKey}
-                            className="rounded-xl border border-slate-200 bg-white overflow-hidden"
-                          >
-                            <button
-                              type="button"
-                              onClick={() => setExpandedDateKey(expanded ? null : day.dateKey)}
-                              className="w-full px-3.5 py-3 flex items-center justify-between text-left hover:bg-slate-50 cursor-pointer"
-                            >
-                              <div>
-                                <div className="flex items-center gap-2">
-                                  <span className="text-sm font-bold text-[#1442E6] font-mono">
-                                    {formatUzDate(day.dateKey)}
-                                  </span>
-                                  {day.dateKey === todayKey && (
-                                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-100 text-[#0A3EFF]">
-                                      Bugun
-                                    </span>
-                                  )}
-                                  {isClosed ? (
-                                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
-                                      Yopilgan
-                                    </span>
-                                  ) : (
-                                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700">
-                                      Ochiq
-                                    </span>
-                                  )}
-                                </div>
-                                <p className="text-[11px] text-slate-500 mt-0.5">
-                                  {day.salesCount} chek · Kirim:{' '}
-                                  {new Intl.NumberFormat('en-US').format(Math.round(day.totalIncome))} ·
-                                  Chiqim:{' '}
-                                  {new Intl.NumberFormat('en-US').format(Math.round(day.totalExpense))}
-                                </p>
-                              </div>
-                              <div className="flex items-center gap-2 shrink-0">
-                                <span className="text-xs font-mono font-bold text-slate-900">
-                                  {formatUZS(day.totalSales)}
-                                </span>
-                                {expanded ? (
-                                  <ChevronUp className="w-4 h-4 text-slate-400" />
-                                ) : (
-                                  <ChevronDown className="w-4 h-4 text-slate-400" />
-                                )}
-                              </div>
-                            </button>
-
-                            {expanded && (
-                              <div className="px-3.5 pb-3.5 pt-2 border-t border-slate-100 bg-slate-50/50 space-y-2.5 text-xs">
-                                <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px]">
-                                  <div className="bg-white rounded-lg p-2 border border-slate-200">
-                                    Naqd: <strong>{formatUZS(day.paidCash)}</strong>
-                                  </div>
-                                  <div className="bg-white rounded-lg p-2 border border-slate-200">
-                                    Terminal: <strong>{formatUZS(day.paidCard)}</strong>
-                                  </div>
-                                  <div className="bg-white rounded-lg p-2 border border-slate-200">
-                                    Onlayn: <strong>{formatUZS(day.paidOnline)}</strong>
-                                  </div>
-                                  <div className="bg-white rounded-lg p-2 border border-slate-200">
-                                    Bank: <strong>{formatUZS(day.paidTransfer)}</strong>
-                                  </div>
-                                </div>
-
-                                {day.shift && (
-                                  <div className="bg-white rounded-lg p-2.5 border border-slate-200 space-y-1.5">
-                                    {editingShiftId === day.shift.id ? (
-                                      <div className="flex gap-1.5">
-                                        <input
-                                          type="text"
-                                          value={editingShiftNote}
-                                          onChange={(e) => setEditingShiftNote(e.target.value)}
-                                          className="flex-1 px-2 py-1 border border-slate-300 rounded-lg text-xs"
-                                          placeholder="Izoh..."
-                                        />
-                                        <button
-                                          type="button"
-                                          onClick={() => handleSaveShiftNoteEdit(day.shift!)}
-                                          className="px-2.5 py-1 rounded-lg bg-[#0A3EFF] text-white font-semibold cursor-pointer"
-                                        >
-                                          Saqlash
-                                        </button>
-                                      </div>
-                                    ) : (
-                                      <div className="flex items-center justify-between gap-2">
-                                        <span className="text-slate-600">
-                                          Izoh: {day.shift.note || '—'}
-                                        </span>
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setEditingShiftId(day.shift!.id);
-                                            setEditingShiftNote(day.shift!.note || '');
-                                          }}
-                                          className="text-[#0A3EFF] font-semibold cursor-pointer shrink-0"
-                                        >
-                                          Tahrirlash
-                                        </button>
-                                      </div>
-                                    )}
-                                  </div>
-                                )}
-
-                                {day.sales.length > 0 && (
-                                  <div className="divide-y divide-slate-100 bg-white rounded-lg border border-slate-200">
-                                    {day.sales.map((s) => (
-                                      <button
-                                        key={s.id}
-                                        type="button"
-                                        onClick={() => setSelectedSale(s)}
-                                        className="w-full px-3 py-2 flex items-center justify-between text-left hover:bg-slate-50 cursor-pointer"
-                                      >
-                                        <span className="truncate pr-2">
-                                          № {s.receiptNumber} · {s.customerName}
-                                        </span>
-                                        <span className="font-mono font-semibold text-[#0A3EFF] shrink-0">
-                                          {formatUZS(s.totalAmount)}
-                                        </span>
-                                      </button>
-                                    ))}
-                                  </div>
-                                )}
-                              </div>
+                      <button
+                        type="button"
+                        onClick={() => setExpandedKey(expanded ? null : day.dateKey)}
+                        className="w-full px-3.5 py-3 flex items-center justify-between text-left hover:bg-slate-50 cursor-pointer"
+                      >
+                        <div className="min-w-0 pr-2">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-bold text-[#1442E6] font-mono">
+                              {formatUzDate(day.dateKey)}
+                            </span>
+                            {day.dateKey === todayKey && (
+                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-100 text-[#0A3EFF]">
+                                Bugun
+                              </span>
+                            )}
+                            {closedShift && (
+                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
+                                {day.shifts.length} smena yopilgan
+                              </span>
                             )}
                           </div>
-                        );
-                      })}
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            Savdo: {formatUZS(day.totalSales)}
+                            {day.takeHomeTotal > 0 && (
+                              <span className="text-amber-700 font-medium">
+                                {' '}
+                                · Uyga: {new Intl.NumberFormat('en-US').format(Math.round(day.takeHomeTotal))}
+                              </span>
+                            )}
+                          </p>
+                        </div>
+                        {expanded ? (
+                          <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                        )}
+                      </button>
+
+                      {expanded && (
+                        <div className="px-3.5 pb-3.5 pt-2 border-t border-slate-100 bg-slate-50/50 space-y-2.5 text-xs">
+                          <div className="grid grid-cols-3 gap-1.5 font-mono text-[11px] text-center">
+                            <div className="bg-white rounded-lg p-2 border border-slate-200">
+                              <p className="text-slate-500">Kirim</p>
+                              <strong className="text-emerald-700">
+                                {new Intl.NumberFormat('en-US').format(Math.round(day.totalIncome))}
+                              </strong>
+                            </div>
+                            <div className="bg-white rounded-lg p-2 border border-slate-200">
+                              <p className="text-slate-500">Chiqim</p>
+                              <strong className="text-rose-700">
+                                {new Intl.NumberFormat('en-US').format(Math.round(day.totalExpense))}
+                              </strong>
+                            </div>
+                            <div className="bg-white rounded-lg p-2 border border-amber-200">
+                              <p className="text-amber-700">Uyga olindi</p>
+                              <strong className="text-amber-800">
+                                {new Intl.NumberFormat('en-US').format(Math.round(day.takeHomeTotal))}
+                              </strong>
+                            </div>
+                          </div>
+
+                          {/* Closed shift snapshots for that day */}
+                          {day.shifts.map((sh) => (
+                            <div
+                              key={sh.id}
+                              className="bg-white rounded-lg p-2.5 border border-slate-200 space-y-1.5"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-bold text-slate-800">{sh.shiftLabel}</span>
+                                <span className="font-mono text-[11px] text-[#0A3EFF] font-semibold">
+                                  Qoldiq: {formatUZS(sh.closingBalance)}
+                                </span>
+                              </div>
+                              {editingShiftId === sh.id ? (
+                                <div className="flex gap-1.5">
+                                  <input
+                                    type="text"
+                                    value={editingShiftNote}
+                                    onChange={(e) => setEditingShiftNote(e.target.value)}
+                                    className="flex-1 px-2 py-1 border border-slate-300 rounded-lg text-xs"
+                                    placeholder="Izoh..."
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSaveShiftNoteEdit(sh)}
+                                    className="px-2.5 py-1 rounded-lg bg-[#0A3EFF] text-white font-semibold cursor-pointer"
+                                  >
+                                    Saqlash
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                                  <span>{sh.note || 'Izoh yo‘q'}</span>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingShiftId(sh.id);
+                                        setEditingShiftNote(sh.note || '');
+                                      }}
+                                      className="text-[#0A3EFF] font-semibold cursor-pointer"
+                                    >
+                                      Tahrir
+                                    </button>
+                                    {sh.dateKey === todayKey && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleReopenShift(sh)}
+                                        className="text-amber-700 font-semibold inline-flex items-center gap-0.5 cursor-pointer"
+                                      >
+                                        <RotateCcw className="w-3 h-3" />
+                                        Ochish
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          ))}
+
+                          {day.sales.length > 0 && (
+                            <div className="divide-y divide-slate-100 bg-white rounded-lg border border-slate-200">
+                              {day.sales.map((s) => (
+                                <button
+                                  key={s.id}
+                                  type="button"
+                                  onClick={() => setSelectedSale(s)}
+                                  className="w-full px-3 py-2 flex items-center justify-between text-left hover:bg-slate-50 cursor-pointer"
+                                >
+                                  <span className="truncate pr-2">
+                                    № {s.receiptNumber} · {s.customerName}
+                                  </span>
+                                  <span className="font-mono font-semibold text-[#0A3EFF] shrink-0">
+                                    {formatUZS(s.totalAmount)}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
+                  );
+                })
               )}
             </div>
           </div>

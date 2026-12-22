@@ -253,12 +253,12 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
   }, [products, categoryFilter, inStockOnly, searchText, activeWhId, stockLevels]);
 
   const todayKey = getTodayDateKey();
-  const latestTodayShift = useMemo(() => {
-    return cashboxShifts
-      .filter((s) => s.dateKey === todayKey)
-      .sort((a, b) => (a.openedAtIso < b.openedAtIso ? 1 : -1))[0];
-  }, [cashboxShifts, todayKey]);
-  const isTodayShiftClosed = latestTodayShift?.status === 'closed';
+  const latestShift = useMemo(() => {
+    return [...cashboxShifts].sort((a, b) =>
+      a.openedAtIso < b.openedAtIso ? 1 : -1
+    )[0];
+  }, [cashboxShifts]);
+  const isTodayShiftClosed = latestShift?.status === 'closed';
 
   const handleQuickOpenShift = async () => {
     try {
@@ -804,7 +804,7 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
         {isTodayShiftClosed && (
           <div className="mb-2.5 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
             <span className="text-amber-800 font-medium">
-              Bugungi kassa yopilgan ({latestTodayShift?.shiftLabel}).
+              Oldingi kassa yopilgan ({latestShift?.shiftLabel}).
             </span>
             <button
               type="button"

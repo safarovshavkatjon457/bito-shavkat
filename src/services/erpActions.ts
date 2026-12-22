@@ -883,9 +883,20 @@ export async function recordFinanceTransaction(params: {
   cashbox: Cashbox;
   toCashbox?: Cashbox | null;
   usdRate?: number;
+  referenceId?: string;
   description: string;
 }): Promise<void> {
-  const { ownerId, type, category, amount, cashbox, toCashbox, usdRate = 12850, description } = params;
+  const {
+    ownerId,
+    type,
+    category,
+    amount,
+    cashbox,
+    toCashbox,
+    usdRate = 12850,
+    referenceId = '',
+    description,
+  } = params;
   const now = tsNow();
   const batch = dataWriteBatch();
 
@@ -925,7 +936,7 @@ export async function recordFinanceTransaction(params: {
     cashboxName: cashbox.name,
     toCashboxId: toCashbox ? toCashbox.id : '',
     toCashboxName: toCashbox ? toCashbox.name : '',
-    referenceId: '',
+    referenceId: referenceId.slice(0, 128),
     description: `${description}${cashbox.currency === 'USD' ? ` (${amount} USD)` : ''}`.slice(0, 300),
     createdAt: now,
     updatedAt: now,
