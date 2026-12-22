@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Check,
   Filter,
   Menu,
   Minus,
@@ -13,9 +14,12 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
+import { dataSetDoc, tsNow } from '../services/dataClient';
 import { executePosSale } from '../services/erpActions';
 import {
   Cashbox,
+  CashboxShift,
+  createId,
   Customer,
   formatDateTime,
   formatUZS,
@@ -41,6 +45,7 @@ interface BitoPosViewProps {
   stockLevels: StockLevel[];
   customers: Customer[];
   cashboxes: Cashbox[];
+  cashboxShifts?: CashboxShift[];
   sales: Sale[];
   promoCodes: PromoCode[];
   onOpenMenu: () => void;
@@ -71,6 +76,21 @@ function unitShort(unit: Product['unit']): string {
   return 'dona';
 }
 
+function normalizeSearchToken(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/[×хx*]/g, 'x')
+    .replace(/\s+/g, '');
+}
+
+function getTodayDateKey(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+const ONLINE_PROVIDER_PRESETS = ['Click', 'Payme', 'Uzum Bank', 'Oson', 'Paynet'];
+
 export const BitoPosView: React.FC<BitoPosViewProps> = ({
   ownerId,
   userName,
@@ -82,6 +102,7 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
   stockLevels,
   customers,
   cashboxes,
+  cashboxShifts = [],
   sales,
   promoCodes,
   onOpenMenu,
@@ -141,11 +162,16 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
     }
   }, [activeRecId, openChecksStorageKey]);
 
-  // Checkout payment split
+  // Checkout payment split + discount + provider/bank names
   const [paidCash, setPaidCash] = useState('');
   const [paidCard, setPaidCard] = useState('');
   const [paidOnline, setPaidOnline] = useState('');
   const [paidTransfer, setPaidTransfer] = useState('');
+  const [onlineProviderName, setOnlineProviderName] = useState('Click');
+  const [bankTransferName, setBankTransferName] = useState('');
+  const [discountMode, setDiscountMode] = useState<'uzs' | 'percent'>('uzs');
+  const [discountInput, setDiscountInput] = useState('');
+  const [qtyDrafts, setQtyDrafts] = useState<Record<string, string>>({});
   const [payNote, setPayNote] = useState('');
   const [nasiyaDueDate, setNasiyaDueDate] = useState(
     new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)
@@ -205,25 +231,81 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
 
   const filteredProducts = useMemo(() => {
     const q = searchText.trim().toLowerCase();
+    const qNorm = normalizeSearchToken(q);
     return products.filter((p) => {
       if (categoryFilter !== 'Barchasi' && p.category !== categoryFilter) return false;
       if (inStockOnly && getProductStock(p) <= 0) return false;
       if (q) {
+        const dim = p.dimensions || '';
+        const nameLow = p.name.toLowerCase();
+        const combinedNorm = normalizeSearchToken(`${p.name} ${dim} ${p.barcode} ${p.category} ${p.markingCode || ''}`);
         const hit =
-          p.name.toLowerCase().includes(q) ||
+          nameLow.includes(q) ||
           p.barcode.toLowerCase().includes(q) ||
-          (p.category || '').toLowerCase().includes(q);
+          (p.category || '').toLowerCase().includes(q) ||
+          dim.toLowerCase().includes(q) ||
+          (p.markingCode || '').toLowerCase().includes(q) ||
+          (qNorm.length > 0 && combinedNorm.includes(qNorm));
         if (!hit) return false;
       }
       return true;
     });
   }, [products, categoryFilter, inStockOnly, searchText, activeWhId, stockLevels]);
 
+  const todayKey = getTodayDateKey();
+  const latestTodayShift = useMemo(() => {
+    return cashboxShifts
+      .filter((s) => s.dateKey === todayKey)
+      .sort((a, b) => (a.openedAtIso < b.openedAtIso ? 1 : -1))[0];
+  }, [cashboxShifts, todayKey]);
+  const isTodayShiftClosed = latestTodayShift?.status === 'closed';
+
+  const handleQuickOpenShift = async () => {
+    try {
+      const openingBalance = cashboxes
+        .filter((c) => c.currency !== 'USD')
+        .reduce((a, c) => a + c.balance, 0);
+      const countToday = cashboxShifts.filter((s) => s.dateKey === todayKey).length;
+      const shiftId = createId(`shift_${todayKey.replace(/-/g, '')}`);
+      const nowIso = new Date().toISOString();
+      await dataSetDoc('cashboxShifts', shiftId, {
+        ownerId,
+        dateKey: todayKey,
+        shiftLabel: `${todayKey} · Smena #${countToday + 1}`,
+        status: 'open',
+        openedBy: userName || 'Kassir',
+        closedBy: '',
+        openedAtIso: nowIso,
+        closedAtIso: '',
+        salesCount: 0,
+        totalSales: 0,
+        totalIncome: 0,
+        totalExpense: 0,
+        paidCash: 0,
+        paidCard: 0,
+        paidOnline: 0,
+        paidTransfer: 0,
+        debtAdded: 0,
+        openingBalance,
+        closingBalance: openingBalance,
+        note: '',
+        createdAt: tsNow(),
+        updatedAt: tsNow(),
+      });
+      showSuccess('Yangi kassa smenasi ochildi');
+    } catch (err) {
+      showError(err, 'Kassani ochishda xatolik');
+    }
+  };
+
   const cart = currentReceipt.items;
   const distinctCount = cart.length;
   const totalQtyCount = Number(
     cart.reduce((sum, item) => sum + item.qty, 0).toFixed(2)
   );
+  const allSameUnit =
+    cart.length > 0 && cart.every((it) => it.unit === cart[0].unit);
+  const qtyUnitLabel = allSameUnit ? unitShort(cart[0].unit) : 'birlik';
   const subtotal = cart.reduce((sum, item) => sum + item.total, 0);
   const selectedCustomer = customers.find((c) => c.id === currentReceipt.customerId) || null;
   const promoDiscount = appliedPromo
@@ -330,12 +412,32 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
       showError(new Error('Avval omborda bor tovarni tanlang!'));
       return;
     }
+    setDiscountMode('uzs');
+    setDiscountInput(currentReceipt.discountAmount > 0 ? String(currentReceipt.discountAmount) : '');
     setPaidCash(String(grandTotal));
     setPaidCard('');
     setPaidOnline('');
     setPaidTransfer('');
+    setOnlineProviderName((prev) => prev || 'Click');
+    setBankTransferName('');
     setPayNote('');
     setCheckoutOpen(true);
+  };
+
+  const applyCheckoutDiscount = (raw: string, mode: 'uzs' | 'percent') => {
+    const clean = raw.replace(/[^0-9.,]/g, '').replace(',', '.');
+    setDiscountInput(clean);
+    const num = Math.max(0, Number(clean) || 0);
+    const nextDisc =
+      mode === 'percent'
+        ? Math.min(subtotal, Math.round((subtotal * Math.min(100, num)) / 100))
+        : Math.min(subtotal, Math.round(num));
+    updateCurrentReceipt((r) => ({ ...r, discountAmount: nextDisc }));
+    const nextGrand = Math.max(0, subtotal - Math.min(subtotal, nextDisc + promoDiscount));
+    const hasSplit = (Number(paidCard) || 0) > 0 || (Number(paidOnline) || 0) > 0 || (Number(paidTransfer) || 0) > 0;
+    if (!hasSplit) {
+      setPaidCash(String(nextGrand));
+    }
   };
 
   const cashNum = Number(paidCash) || 0;
@@ -344,6 +446,7 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
   const transferNum = Number(paidTransfer) || 0;
   const paidSum = cashNum + cardNum + onlineNum + transferNum;
   const debtDiff = Math.max(0, grandTotal - paidSum);
+  const remainingToAssign = Math.max(0, grandTotal - paidSum);
 
   const handleCompleteSale = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -396,6 +499,8 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
         paidCard: cardNum,
         paidOnline: onlineNum,
         paidTransfer: transferNum,
+        onlineProviderName: onlineNum > 0 ? onlineProviderName.trim() || 'Click / Payme' : '',
+        bankTransferName: transferNum > 0 ? bankTransferName.trim() || 'Bank' : '',
         nasiyaDueDate,
         cashboxes,
         products,
@@ -411,10 +516,13 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
         customerId: '',
         discountAmount: 0,
       }));
+      setQtyDrafts({});
+      setDiscountInput('');
       setPaidCash('');
       setPaidCard('');
       setPaidOnline('');
       setPaidTransfer('');
+      setBankTransferName('');
       setPayNote('');
       setAppliedPromo(null);
       setCheckoutOpen(false);
@@ -646,7 +754,7 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
                 setSearchText(e.target.value);
                 setActiveTab('mahsulotlar');
               }}
-              placeholder="Tovar nomi yoki shtrix-kod..."
+              placeholder="Nomi, razmeri (masalan 50x150) yoki shtrix-kod..."
               className="flex-1 bg-transparent text-sm focus:outline-none"
             />
             {searchText && (
@@ -693,6 +801,20 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
 
       {/* Active Tab Content */}
       <div className="flex-1 bg-[#F2F3F5] p-2 sm:p-3 no-print">
+        {isTodayShiftClosed && (
+          <div className="mb-2.5 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+            <span className="text-amber-800 font-medium">
+              Bugungi kassa yopilgan ({latestTodayShift?.shiftLabel}).
+            </span>
+            <button
+              type="button"
+              onClick={handleQuickOpenShift}
+              className="px-3 py-1.5 rounded-lg bg-[#0A3EFF] text-white font-semibold shrink-0 cursor-pointer"
+            >
+              Yangi kassa ochish
+            </button>
+          </div>
+        )}
         {/* === MAHSULOTLAR: 3-column Square Tile Grid (Exact Screenshot 4!) === */}
         {activeTab === 'mahsulotlar' && (
           <>
@@ -740,12 +862,20 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
                     <button
                       key={p.id}
                       type="button"
-                      onClick={() => addToCart(p)}
+                      onClick={() => {
+                        if (inCart) {
+                          setActiveTab('chek');
+                          return;
+                        }
+                        if (addToCart(p)) {
+                          setActiveTab('chek');
+                        }
+                      }}
                       className={`relative aspect-square bg-[#F8F9FB] rounded-lg border p-2 flex flex-col items-center justify-center text-center cursor-pointer transition-all overflow-hidden ${
-                        !hasRemaining
+                        !hasRemaining && !inCart
                           ? 'opacity-60 border-slate-200 hover:opacity-80'
                           : inCart
-                          ? 'border-[#0A3EFF] ring-2 ring-[#0A3EFF]/20 bg-white active:scale-[0.97]'
+                          ? 'border-[#0A3EFF] ring-2 ring-[#0A3EFF]/25 bg-blue-50/40 active:scale-[0.97]'
                           : 'border-slate-200/80 hover:bg-white active:scale-[0.97]'
                       }`}
                     >
@@ -759,14 +889,19 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
                       </span>
 
                       {inCart && (
-                        <span className="absolute top-1 right-1 w-5 h-5 rounded-full bg-emerald-500 text-white text-[10px] font-bold flex items-center justify-center">
-                          {fmtShortNum(inCart.qty)}
+                        <span className="absolute top-1 right-1 w-5 h-5 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow-2xs">
+                          <Check className="w-3.5 h-3.5 stroke-[3]" />
                         </span>
                       )}
 
-                      <span className="text-[13.5px] font-normal text-slate-900 leading-snug line-clamp-3 mt-4 px-0.5">
+                      <span className="text-[13.5px] font-normal text-slate-900 leading-snug line-clamp-2 mt-4 px-0.5">
                         {p.name}
                       </span>
+                      {p.dimensions && (
+                        <span className="text-[11px] font-mono text-[#0A3EFF]/80 mt-0.5 truncate max-w-full px-1">
+                          {p.dimensions}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -826,41 +961,80 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
                         <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
-                            onClick={() => setItemQty(it.productId, it.qty - 1)}
+                            onClick={() => {
+                              const next = Number(Math.max(0, it.qty - 1).toFixed(3));
+                              setItemQty(it.productId, next);
+                              setQtyDrafts((prev) => {
+                                const copy = { ...prev };
+                                delete copy[it.productId];
+                                return copy;
+                              });
+                            }}
                             className="w-8 h-8 rounded-lg bg-slate-100 hover:bg-slate-200 flex items-center justify-center cursor-pointer"
                           >
                             <Minus className="w-3.5 h-3.5" />
                           </button>
                           <input
-                            type="number"
-                            step="any"
-                            min="0"
-                            max={maxAllowed}
-                            value={it.qty}
-                            onKeyDown={(e) => {
-                              if (e.key === '-' || e.key === 'e' || e.key === 'E') {
-                                e.preventDefault();
-                              }
-                            }}
+                            type="text"
+                            inputMode="decimal"
+                            value={
+                              qtyDrafts[it.productId] !== undefined
+                                ? qtyDrafts[it.productId]
+                                : String(it.qty)
+                            }
+                            onFocus={(e) => e.currentTarget.select()}
                             onChange={(e) => {
-                              const raw = e.target.value;
-                              if (raw === '') return;
-                              const parsed = Number(raw);
-                              if (!Number.isFinite(parsed)) {
-                                e.target.value = String(it.qty);
+                              const raw = e.target.value.replace(',', '.').replace(/[^0-9.]/g, '');
+                              const dotIdx = raw.indexOf('.');
+                              const cleaned =
+                                dotIdx >= 0
+                                  ? raw.slice(0, dotIdx + 1) + raw.slice(dotIdx + 1).replace(/\./g, '')
+                                  : raw;
+
+                              setQtyDrafts((prev) => ({ ...prev, [it.productId]: cleaned }));
+
+                              if (cleaned === '' || cleaned === '.' || cleaned.endsWith('.')) {
                                 return;
                               }
+                              const parsed = Number(cleaned);
+                              if (!Number.isFinite(parsed) || parsed <= 0) return;
+
                               if (parsed > maxAllowed) {
-                                e.target.value = String(maxAllowed);
+                                const capped = String(maxAllowed);
+                                setQtyDrafts((prev) => ({ ...prev, [it.productId]: capped }));
+                                setItemQty(it.productId, maxAllowed);
+                                return;
                               }
                               setItemQty(it.productId, parsed);
                             }}
-                            className="w-14 text-center text-sm font-mono font-semibold border border-slate-200 rounded-lg py-1"
+                            onBlur={() => {
+                              const draft = qtyDrafts[it.productId];
+                              if (draft !== undefined) {
+                                const parsed = Number(draft);
+                                if (Number.isFinite(parsed) && parsed > 0) {
+                                  setItemQty(it.productId, parsed);
+                                }
+                              }
+                              setQtyDrafts((prev) => {
+                                const copy = { ...prev };
+                                delete copy[it.productId];
+                                return copy;
+                              });
+                            }}
+                            className="w-16 text-center text-sm font-mono font-semibold border border-slate-300 focus:border-[#0A3EFF] focus:outline-none rounded-lg py-1"
                           />
                           <button
                             type="button"
                             disabled={atMax}
-                            onClick={() => setItemQty(it.productId, it.qty + 1)}
+                            onClick={() => {
+                              const next = Number(Math.min(maxAllowed, it.qty + 1).toFixed(3));
+                              setItemQty(it.productId, next);
+                              setQtyDrafts((prev) => {
+                                const copy = { ...prev };
+                                delete copy[it.productId];
+                                return copy;
+                              });
+                            }}
                             className="w-8 h-8 rounded-lg bg-[#E9EDFF] text-[#0A3EFF] hover:bg-[#DCE3FF] disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center cursor-pointer"
                           >
                             <Plus className="w-3.5 h-3.5" />
@@ -872,7 +1046,14 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
                           </p>
                           <button
                             type="button"
-                            onClick={() => setItemQty(it.productId, 0)}
+                            onClick={() => {
+                              setItemQty(it.productId, 0);
+                              setQtyDrafts((prev) => {
+                                const copy = { ...prev };
+                                delete copy[it.productId];
+                                return copy;
+                              });
+                            }}
                             className="text-slate-300 hover:text-rose-600 cursor-pointer mt-0.5"
                           >
                             <Trash2 className="w-3.5 h-3.5 ml-auto" />
@@ -886,7 +1067,7 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
                   <div className="flex justify-between text-slate-600 text-xs">
                     <span>Xil soni / Jami miqdor:</span>
                     <span className="font-mono font-semibold">
-                      {distinctCount} xil · {totalQtyCount} dona
+                      {distinctCount} xil · {fmtShortNum(totalQtyCount)} {qtyUnitLabel}
                     </span>
                   </div>
                   {discountTotal > 0 && (
@@ -997,7 +1178,7 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
               <div>
                 <h3 className="text-base font-bold text-slate-900">To&apos;lovni rasmiylashtirish</h3>
                 <p className="text-xs text-slate-500">
-                  {distinctCount} xil tovar · jami {totalQtyCount} dona
+                  {distinctCount} xil tovar · jami {fmtShortNum(totalQtyCount)} {qtyUnitLabel}
                 </p>
               </div>
               <button
@@ -1009,6 +1190,70 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
               </button>
             </div>
 
+            {/* Skidka (Chegirma) inside checkout modal */}
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-700">Skidka (Chegirma)</span>
+                <div className="flex bg-white border border-slate-200 rounded-lg overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDiscountMode('uzs');
+                      setDiscountInput(
+                        currentReceipt.discountAmount > 0 ? String(currentReceipt.discountAmount) : ''
+                      );
+                    }}
+                    className={`px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
+                      discountMode === 'uzs' ? 'bg-[#0A3EFF] text-white' : 'text-slate-600'
+                    }`}
+                  >
+                    so&apos;m
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDiscountMode('percent');
+                      const pct =
+                        subtotal > 0 && currentReceipt.discountAmount > 0
+                          ? Math.round((currentReceipt.discountAmount / subtotal) * 100)
+                          : 0;
+                      setDiscountInput(pct > 0 ? String(pct) : '');
+                    }}
+                    className={`px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
+                      discountMode === 'percent' ? 'bg-[#0A3EFF] text-white' : 'text-slate-600'
+                    }`}
+                  >
+                    %
+                  </button>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={discountInput}
+                  onChange={(e) => applyCheckoutDiscount(e.target.value, discountMode)}
+                  placeholder={discountMode === 'percent' ? 'Masalan: 10' : 'Masalan: 50000'}
+                  className="flex-1 px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm font-mono focus:border-[#0A3EFF] focus:outline-none"
+                />
+                {discountTotal > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => applyCheckoutDiscount('', discountMode)}
+                    className="px-2.5 py-2 text-rose-600 hover:bg-rose-50 rounded-lg font-semibold cursor-pointer"
+                  >
+                    Tozalash
+                  </button>
+                )}
+              </div>
+              {discountTotal > 0 && (
+                <div className="flex justify-between text-emerald-700 font-medium pt-0.5">
+                  <span>Asl summa: {formatUZS(subtotal)}</span>
+                  <span className="font-mono">-{formatUZS(discountTotal)}</span>
+                </div>
+              )}
+            </div>
+
             <div className="p-3 rounded-xl bg-blue-50 flex items-center justify-between">
               <span className="text-xs font-semibold text-slate-700">To&apos;lanishi kerak:</span>
               <span className="text-lg font-mono font-bold text-[#0A3EFF]">
@@ -1016,46 +1261,134 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
               </span>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5 text-xs">
-              <div>
-                <label className="block text-slate-600 mb-1">Naqd</label>
-                <input
-                  type="number"
-                  min="0"
-                  value={paidCash}
-                  onChange={(e) => setPaidCash(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono"
-                />
+            <div className="space-y-2.5 text-xs">
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-slate-600 font-medium">Naqd</label>
+                    {remainingToAssign > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setPaidCash(String(cashNum + remainingToAssign))}
+                        className="text-[10px] text-[#0A3EFF] font-semibold cursor-pointer"
+                      >
+                        Qoldiq
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="number"
+                    min="0"
+                    value={paidCash}
+                    onChange={(e) => setPaidCash(e.target.value)}
+                    placeholder="0"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-slate-600 font-medium">Terminal</label>
+                    {remainingToAssign > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setPaidCard(String(cardNum + remainingToAssign))}
+                        className="text-[10px] text-[#0A3EFF] font-semibold cursor-pointer"
+                      >
+                        Qoldiq
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="number"
+                    min="0"
+                    value={paidCard}
+                    onChange={(e) => setPaidCard(e.target.value)}
+                    placeholder="0"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block text-slate-600 mb-1">Terminal</label>
-                <input
-                  type="number"
-                  min="0"
-                  value={paidCard}
-                  onChange={(e) => setPaidCard(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono"
-                />
+
+              {/* Online payment (Click / Payme / Uzum / etc.) with editable provider name */}
+              <div className="p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-slate-700 font-semibold">Klik / Payme / Onlayn</label>
+                  {remainingToAssign > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setPaidOnline(String(onlineNum + remainingToAssign))}
+                      className="text-[10px] text-[#0A3EFF] font-semibold cursor-pointer"
+                    >
+                      Qoldiq
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {ONLINE_PROVIDER_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setOnlineProviderName(preset)}
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-medium border cursor-pointer ${
+                        onlineProviderName === preset
+                          ? 'bg-[#0A3EFF] text-white border-[#0A3EFF]'
+                          : 'bg-white text-slate-600 border-slate-200'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={onlineProviderName}
+                    onChange={(e) => setOnlineProviderName(e.target.value)}
+                    placeholder="Nomi (Click, Payme...)"
+                    className="w-full px-2.5 py-2 bg-white border border-slate-200 rounded-lg text-xs"
+                  />
+                  <input
+                    type="number"
+                    min="0"
+                    value={paidOnline}
+                    onChange={(e) => setPaidOnline(e.target.value)}
+                    placeholder="Summa"
+                    className="w-full px-2.5 py-2 bg-white border border-slate-200 rounded-lg text-sm font-mono"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block text-slate-600 mb-1">Klik / Payme</label>
-                <input
-                  type="number"
-                  min="0"
-                  value={paidOnline}
-                  onChange={(e) => setPaidOnline(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono"
-                />
-              </div>
-              <div>
-                <label className="block text-slate-600 mb-1">Bank o&apos;tkazma</label>
-                <input
-                  type="number"
-                  min="0"
-                  value={paidTransfer}
-                  onChange={(e) => setPaidTransfer(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono"
-                />
+
+              {/* Bank transfer with editable bank name */}
+              <div className="p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-slate-700 font-semibold">Bank o&apos;tkazma</label>
+                  {remainingToAssign > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setPaidTransfer(String(transferNum + remainingToAssign))}
+                      className="text-[10px] text-[#0A3EFF] font-semibold cursor-pointer"
+                    >
+                      Qoldiq
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={bankTransferName}
+                    onChange={(e) => setBankTransferName(e.target.value)}
+                    placeholder="Bank nomi (Kapitalbank...)"
+                    className="w-full px-2.5 py-2 bg-white border border-slate-200 rounded-lg text-xs"
+                  />
+                  <input
+                    type="number"
+                    min="0"
+                    value={paidTransfer}
+                    onChange={(e) => setPaidTransfer(e.target.value)}
+                    placeholder="Summa"
+                    className="w-full px-2.5 py-2 bg-white border border-slate-200 rounded-lg text-sm font-mono"
+                  />
+                </div>
               </div>
             </div>
 

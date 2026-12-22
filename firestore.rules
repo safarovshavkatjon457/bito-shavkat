@@ -126,6 +126,33 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidCashboxShift(data) {
+      return data.keys().hasAll(['ownerId', 'dateKey', 'shiftLabel', 'status', 'openedBy', 'closedBy', 'openedAtIso', 'closedAtIso', 'salesCount', 'totalSales', 'totalIncome', 'totalExpense', 'paidCash', 'paidCard', 'paidOnline', 'paidTransfer', 'debtAdded', 'openingBalance', 'closingBalance', 'note', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'dateKey', 'shiftLabel', 'status', 'openedBy', 'closedBy', 'openedAtIso', 'closedAtIso', 'salesCount', 'totalSales', 'totalIncome', 'totalExpense', 'paidCash', 'paidCard', 'paidOnline', 'paidTransfer', 'debtAdded', 'openingBalance', 'closingBalance', 'note', 'createdAt', 'updatedAt'])
+        && data.ownerId == request.auth.uid
+        && isNonEmptyStr(data.dateKey, 20)
+        && isNonEmptyStr(data.shiftLabel, 80)
+        && data.status in ['open', 'closed']
+        && isBoundedStr(data.openedBy, 120)
+        && isBoundedStr(data.closedBy, 120)
+        && isBoundedStr(data.openedAtIso, 40)
+        && isBoundedStr(data.closedAtIso, 40)
+        && data.salesCount is number && data.salesCount >= 0
+        && data.totalSales is number && data.totalSales >= 0
+        && data.totalIncome is number && data.totalIncome >= 0
+        && data.totalExpense is number && data.totalExpense >= 0
+        && data.paidCash is number && data.paidCash >= 0
+        && data.paidCard is number && data.paidCard >= 0
+        && data.paidOnline is number && data.paidOnline >= 0
+        && data.paidTransfer is number && data.paidTransfer >= 0
+        && data.debtAdded is number && data.debtAdded >= 0
+        && data.openingBalance is number
+        && data.closingBalance is number
+        && isBoundedStr(data.note, 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidCustomer(data) {
       return data.keys().hasAll(['ownerId', 'name', 'phone', 'address', 'discountPercent', 'creditLimit', 'debtBalance', 'advanceBalance', 'totalPurchases', 'notes', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['ownerId', 'name', 'phone', 'address', 'discountPercent', 'cashbackPercent', 'bonusPoints', 'creditLimit', 'debtBalance', 'advanceBalance', 'totalPurchases', 'notes', 'createdAt', 'updatedAt'])
@@ -409,6 +436,17 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'type', 'currency', 'updatedAt'])
         )));
       allow delete: if isValidId(cashboxId) && (isOwnerData(existing()) || isAdmin());
+    }
+
+    // CashboxShifts (Daily closing/opening history synced across devices)
+    match /cashboxShifts/{shiftId} {
+      allow get: if isValidId(shiftId) && (isOwnerData(existing()) || isAdmin());
+      allow list: if isVerified() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isValidId(shiftId) && isVerified() && isValidCashboxShift(incoming()) && isValidCreateTimestamps(incoming());
+      allow update: if isValidId(shiftId) && isValidCashboxShift(incoming()) && isValidUpdateTimestamp(incoming())
+        && (isAdmin() || (isOwnerData(existing()) && isImmutableOwnerAndCreatedAt()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'closedBy', 'closedAtIso', 'salesCount', 'totalSales', 'totalIncome', 'totalExpense', 'paidCash', 'paidCard', 'paidOnline', 'paidTransfer', 'debtAdded', 'closingBalance', 'note', 'updatedAt'])));
+      allow delete: if isValidId(shiftId) && (isOwnerData(existing()) || isAdmin());
     }
 
     // Customers

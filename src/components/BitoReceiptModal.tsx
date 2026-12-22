@@ -31,11 +31,55 @@ export const BitoReceiptModal: React.FC<BitoReceiptModalProps> = ({
   deleteBusy = false,
 }) => {
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [paperWidth, setPaperWidth] = useState<'58' | '80'>(() => {
+    try {
+      const saved = localStorage.getItem('bito_receipt_paper');
+      if (saved === '58' || saved === '80') return saved;
+    } catch {
+      // ignore
+    }
+    return '80';
+  });
   const totalQty = Number(sale.items.reduce((s, it) => s + it.qty, 0).toFixed(2));
+
+  const onlineLabel = React.useMemo(() => {
+    const m = (sale.note || '').match(/Onlayn:\s*([^·]+)/i);
+    return m ? m[1].trim() : 'Klik / Payme';
+  }, [sale.note]);
+
+  const bankLabel = React.useMemo(() => {
+    const m = (sale.note || '').match(/Bank:\s*([^·]+)/i);
+    return m ? m[1].trim() : 'Bank';
+  }, [sale.note]);
+
+  const handlePrint = () => {
+    document.body.classList.add('printing-receipt');
+    try {
+      window.print();
+    } finally {
+      window.setTimeout(() => {
+        document.body.classList.remove('printing-receipt');
+      }, 400);
+    }
+  };
+
+  const handlePaperChange = (w: '58' | '80') => {
+    setPaperWidth(w);
+    try {
+      localStorage.setItem('bito_receipt_paper', w);
+    } catch {
+      // ignore
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
-      <div className="bg-white rounded-2xl max-w-[330px] w-full p-5 shadow-2xl border border-slate-200 max-h-[92vh] overflow-y-auto">
+      <div
+        data-paper={paperWidth}
+        className={`receipt-print-area bg-white rounded-2xl w-full p-5 shadow-2xl border border-slate-200 max-h-[92vh] overflow-y-auto ${
+          paperWidth === '58' ? 'max-w-[260px]' : 'max-w-[330px]'
+        }`}
+      >
         <div className="font-mono text-[12px] text-slate-900 space-y-2.5">
           {/* Header */}
           <div className="text-center border-b border-dashed border-slate-400 pb-2.5">
@@ -116,13 +160,13 @@ export const BitoReceiptModal: React.FC<BitoReceiptModalProps> = ({
             )}
             {sale.paidOnline > 0 && (
               <div className="flex justify-between">
-                <span>Klik / Payme:</span>
+                <span>{onlineLabel}:</span>
                 <span>{formatUZS(sale.paidOnline)}</span>
               </div>
             )}
             {sale.paidTransfer > 0 && (
               <div className="flex justify-between">
-                <span>Bank:</span>
+                <span>{bankLabel}:</span>
                 <span>{formatUZS(sale.paidTransfer)}</span>
               </div>
             )}
@@ -139,10 +183,29 @@ export const BitoReceiptModal: React.FC<BitoReceiptModalProps> = ({
 
         {/* Actions */}
         <div className="mt-4 space-y-2 no-print">
+          <div className="flex items-center justify-between text-[11px] bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5">
+            <span className="text-slate-600 font-medium">Chek apparat qog&apos;ozi:</span>
+            <div className="flex gap-1">
+              {(['58', '80'] as const).map((w) => (
+                <button
+                  key={w}
+                  type="button"
+                  onClick={() => handlePaperChange(w)}
+                  className={`px-2 py-0.5 rounded-md font-semibold cursor-pointer ${
+                    paperWidth === w
+                      ? 'bg-[#0A3EFF] text-white'
+                      : 'bg-white text-slate-600 border border-slate-200'
+                  }`}
+                >
+                  {w}mm
+                </button>
+              ))}
+            </div>
+          </div>
           <div className="flex gap-2">
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={handlePrint}
               className="flex-1 py-2.5 bg-[#0A3EFF] hover:bg-[#0832D6] text-white text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <Printer className="w-4 h-4" />

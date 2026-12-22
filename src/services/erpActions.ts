@@ -272,6 +272,8 @@ export interface CheckoutInput {
   paidCard: number;
   paidOnline: number;
   paidTransfer: number;
+  onlineProviderName?: string;
+  bankTransferName?: string;
   nasiyaDueDate: string;
   cashboxes: Cashbox[];
   products: Product[];
@@ -295,6 +297,8 @@ export async function executePosSale(input: CheckoutInput): Promise<Sale> {
     paidCard,
     paidOnline,
     paidTransfer,
+    onlineProviderName = '',
+    bankTransferName = '',
     nasiyaDueDate,
     cashboxes,
     products,
@@ -309,6 +313,17 @@ export async function executePosSale(input: CheckoutInput): Promise<Sale> {
   if (items.length === 0) {
     throw new Error('Savat bo‘sh.');
   }
+
+  const cleanOnlineName = onlineProviderName.trim().slice(0, 60);
+  const cleanBankName = bankTransferName.trim().slice(0, 60);
+  const providerTags: string[] = [];
+  if (paidOnline > 0 && cleanOnlineName) {
+    providerTags.push(`Onlayn: ${cleanOnlineName}`);
+  }
+  if (paidTransfer > 0 && cleanBankName) {
+    providerTags.push(`Bank: ${cleanBankName}`);
+  }
+  const combinedNote = [note.trim(), ...providerTags].filter(Boolean).join(' · ').slice(0, 300);
 
   const paidTotal = paidCash + paidCard + paidOnline + paidTransfer;
 
@@ -376,7 +391,7 @@ export async function executePosSale(input: CheckoutInput): Promise<Sale> {
     overpaymentAllocated,
     status: 'completed' as const,
     cashierName: cashierName || 'Kassir',
-    note: note.slice(0, 300),
+    note: combinedNote,
     createdAt: now,
     updatedAt: now,
   };
@@ -508,11 +523,26 @@ export async function executePosSale(input: CheckoutInput): Promise<Sale> {
 
   // Aggregate cashbox updates so we NEVER call batch.update twice on the same cashbox doc
   const uzsBoxes = cashboxes.filter((c) => c.currency === 'UZS');
-  const paymentMap: Array<{ type: Cashbox['type']; amount: number; label: string }> = [
+  const paymentMap: Array<{
+    type: Cashbox['type'];
+    amount: number;
+    label: string;
+    detail?: string;
+  }> = [
     { type: 'naqd', amount: paidCash, label: 'Naqd savdo tushumi' },
-    { type: 'terminal', amount: paidCard, label: 'Uzcard / Humo tushumi' },
-    { type: 'online', amount: paidOnline, label: 'Click / Payme / Uzum tushumi' },
-    { type: 'bank', amount: paidTransfer, label: 'Bank o‘tkazma tushumi' },
+    { type: 'terminal', amount: paidCard, label: 'Terminal (Uzcard / Humo)' },
+    {
+      type: 'online',
+      amount: paidOnline,
+      label: (cleanOnlineName ? `${cleanOnlineName} tushumi` : 'Click / Payme / Uzum tushumi').slice(0, 100),
+      detail: cleanOnlineName || 'Click / Payme',
+    },
+    {
+      type: 'bank',
+      amount: paidTransfer,
+      label: (cleanBankName ? `${cleanBankName} (Bank o‘tkazma)` : 'Bank o‘tkazma tushumi').slice(0, 100),
+      detail: cleanBankName || 'Bank o‘tkazma',
+    },
   ];
 
   const cashboxAgg = new Map<string, { cb: Cashbox; delta: number }>();
@@ -527,6 +557,15 @@ export async function executePosSale(input: CheckoutInput): Promise<Sale> {
           delta: (prev ? prev.delta : 0) + pay.amount,
         });
 
+        const txDesc = [
+          receiptNumber,
+          pay.detail || '',
+          `(${customer ? customer.name : 'Umumiy xaridor'})`,
+        ]
+          .filter(Boolean)
+          .join(' · ')
+          .slice(0, 300);
+
         batch.set('transactions', createId('tx'), {
           ownerId,
           type: 'income',
@@ -537,7 +576,7 @@ export async function executePosSale(input: CheckoutInput): Promise<Sale> {
           toCashboxId: '',
           toCashboxName: '',
           referenceId: saleId,
-          description: `${receiptNumber} (${customer ? customer.name : 'Umumiy xaridor'})`,
+          description: txDesc,
           createdAt: now,
           updatedAt: now,
         });

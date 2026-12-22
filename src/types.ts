@@ -110,6 +110,32 @@ export interface Cashbox {
   updatedAt?: Timestamp;
 }
 
+export interface CashboxShift {
+  id: string;
+  ownerId: string;
+  dateKey: string;
+  shiftLabel: string;
+  status: 'open' | 'closed';
+  openedBy: string;
+  closedBy: string;
+  openedAtIso: string;
+  closedAtIso: string;
+  salesCount: number;
+  totalSales: number;
+  totalIncome: number;
+  totalExpense: number;
+  paidCash: number;
+  paidCard: number;
+  paidOnline: number;
+  paidTransfer: number;
+  debtAdded: number;
+  openingBalance: number;
+  closingBalance: number;
+  note: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
 export interface Customer {
   id: string;
   ownerId: string;

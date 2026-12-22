@@ -45,6 +45,7 @@ import {
   AccessRole,
   BitoSectionId,
   Cashbox,
+  CashboxShift,
   Customer,
   Employee,
   formatUZS,
@@ -153,6 +154,7 @@ function MainAppShell() {
   const [products, setProducts] = useState<Product[]>([]);
   const [stockLevels, setStockLevels] = useState<StockLevel[]>([]);
   const [cashboxes, setCashboxes] = useState<Cashbox[]>([]);
+  const [cashboxShifts, setCashboxShifts] = useState<CashboxShift[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [sales, setSales] = useState<Sale[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -224,6 +226,7 @@ function MainAppShell() {
         setProducts([]);
         setStockLevels([]);
         setCashboxes([]);
+        setCashboxShifts([]);
         setCustomers([]);
         setSales([]);
         setTransactions([]);
@@ -275,6 +278,7 @@ function MainAppShell() {
       watchLocal<Product>('products', setProducts);
       watchLocal<StockLevel>('stockLevels', setStockLevels);
       watchLocal<Cashbox>('cashboxes', setCashboxes);
+      watchLocal<CashboxShift>('cashboxShifts', setCashboxShifts);
       watchLocal<Customer>('customers', setCustomers);
       watchLocal<Sale>('sales', setSales);
       watchLocal<Transaction>('transactions', setTransactions);
@@ -330,6 +334,7 @@ function MainAppShell() {
     watchCollection<Product>('products', setProducts);
     watchCollection<StockLevel>('stockLevels', setStockLevels);
     watchCollection<Cashbox>('cashboxes', setCashboxes);
+    watchCollection<CashboxShift>('cashboxShifts', setCashboxShifts);
     watchCollection<Customer>('customers', setCustomers);
     watchCollection<Sale>('sales', setSales);
     watchCollection<Transaction>('transactions', setTransactions);
@@ -366,7 +371,8 @@ function MainAppShell() {
         (p) =>
           p.name.toLowerCase().includes(q) ||
           p.barcode.toLowerCase().includes(q) ||
-          p.category.toLowerCase().includes(q)
+          p.category.toLowerCase().includes(q) ||
+          (p.dimensions || '').toLowerCase().includes(q)
       )
       .slice(0, 6);
     return { items, prods };
@@ -542,6 +548,7 @@ function MainAppShell() {
           stockLevels={stockLevels}
           customers={customers}
           cashboxes={cashboxes}
+          cashboxShifts={cashboxShifts}
           sales={sales}
           promoCodes={promoCodes}
           onOpenMenu={() => setDrawerOpen(true)}
@@ -652,9 +659,15 @@ function MainAppShell() {
         <BitoCashboxView
           ownerId={effectiveUid}
           userName={displayName}
+          businessName={businessName}
           usdRate={usdRate}
           cashboxes={cashboxes}
+          cashboxShifts={cashboxShifts}
           transactions={transactions}
+          sales={sales}
+          products={products}
+          stockLevels={stockLevels}
+          customers={customers}
           onBack={() => setActiveSubItemId(null)}
         />
       );
