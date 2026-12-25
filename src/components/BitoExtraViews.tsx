@@ -9,6 +9,7 @@ import {
   Product,
   Sale,
   Supplier,
+  toDateObj,
   Transaction,
   Warehouse,
 } from '../types';
@@ -86,50 +87,88 @@ export const BitoExtraViews: React.FC<BitoExtraViewsProps> = ({
 
   // === ANALITIKA: Kirimlar - Chiqimlar ===
   if (subItemId === 'an_kirim_chiqim') {
-    const filtered = transactions.filter(
-      (t) =>
-        !q ||
-        t.category.toLowerCase().includes(q) ||
-        t.description.toLowerCase().includes(q) ||
-        t.cashboxName.toLowerCase().includes(q)
-    );
-    const inc = filtered.filter((t) => t.type === 'income').reduce((a, t) => a + t.amount, 0);
-    const exp = filtered.filter((t) => t.type === 'expense').reduce((a, t) => a + t.amount, 0);
+    const saleMap = new Map<string, Sale>();
+    for (const s of sales) saleMap.set(s.id, s);
+
+    const rows: Array<{
+      id: string;
+      title: string;
+      meta: string;
+      amount: number;
+      kind: 'income' | 'expense' | 'debt' | 'transfer';
+      timeMs: number;
+    }> = [];
+
+    const seenDebtSaleIds = new Set<string>();
+    for (const t of transactions) {
+      const s = t.referenceId ? saleMap.get(t.referenceId) : undefined;
+      if (s && s.debtAdded > 0 && t.type === 'income') seenDebtSaleIds.add(s.id);
+      const title =
+        s && s.items?.length
+          ? s.items.map((it) => `${it.name} (${it.qty})`).join(', ')
+          : t.description || t.category;
+      rows.push({
+        id: t.id,
+        title,
+        meta: `${t.cashboxName} · ${formatDateTime(t.createdAt)}`,
+        amount: t.amount,
+        kind: t.type === 'income' ? 'income' : t.type === 'expense' ? 'expense' : 'transfer',
+        timeMs: toDateObj(t.createdAt).getTime(),
+      });
+    }
+
+    for (const s of sales) {
+      if (s.status === 'returned' || s.debtAdded <= 0 || seenDebtSaleIds.has(s.id)) continue;
+      rows.push({
+        id: `debt_${s.id}`,
+        title: s.items?.length
+          ? s.items.map((it) => `${it.name} (${it.qty})`).join(', ')
+          : `Chek № ${s.receiptNumber}`,
+        meta: `Qarz (Nasiya) · ${s.customerName} · ${formatDateTime(s.createdAt)}`,
+        amount: s.debtAdded,
+        kind: 'debt',
+        timeMs: toDateObj(s.createdAt).getTime(),
+      });
+    }
+
+    const filtered = rows
+      .filter((r) => !q || r.title.toLowerCase().includes(q) || r.meta.toLowerCase().includes(q))
+      .sort((a, b) => b.timeMs - a.timeMs);
+
+    const inc = filtered.filter((r) => r.kind === 'income').reduce((a, r) => a + r.amount, 0);
+    const exp = filtered.filter((r) => r.kind === 'expense').reduce((a, r) => a + r.amount, 0);
 
     return (
       <div className="bg-white border-b border-slate-200 divide-y divide-slate-200">
-        <div className="px-4 sm:px-6 py-4 flex items-center justify-between bg-slate-50">
-          <div>
-            <p className="text-[13px] text-slate-500">Jami kirim / chiqim</p>
-            <p className="text-sm font-mono font-semibold text-[#1442E6]">+{formatUZS(inc)}</p>
-          </div>
-          <p className="text-sm font-mono font-semibold text-rose-600">-{formatUZS(exp)}</p>
+        <div className="px-4 py-3 flex items-center justify-between bg-slate-50">
+          <span className="text-sm font-mono font-bold text-emerald-700">+{formatUZS(inc)}</span>
+          <span className="text-sm font-mono font-bold text-rose-600">-{formatUZS(exp)}</span>
         </div>
-        {filtered.map((t) => (
-          <div key={t.id} className="px-4 sm:px-6 py-4 flex items-center justify-between gap-3">
+        {filtered.map((r) => (
+          <div key={r.id} className="px-4 py-2.5 flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <p className="text-[15px] text-slate-900 truncate">{t.category}</p>
-              <p className="text-[13px] text-slate-500 mt-0.5 truncate">
-                {t.cashboxName} · {formatDateTime(t.createdAt)}
-              </p>
+              <p className="text-[13.5px] font-semibold text-slate-900 truncate">{r.title}</p>
+              <p className="text-[11px] text-slate-500 mt-0.5 truncate">{r.meta}</p>
             </div>
             <span
-              className={`text-sm font-mono font-semibold shrink-0 ${
-                t.type === 'income'
-                  ? 'text-[#1442E6]'
-                  : t.type === 'expense'
+              className={`text-[13px] font-mono font-bold shrink-0 ${
+                r.kind === 'income'
+                  ? 'text-emerald-700'
+                  : r.kind === 'expense'
                   ? 'text-rose-600'
+                  : r.kind === 'debt'
+                  ? 'text-amber-700'
                   : 'text-slate-700'
               }`}
             >
-              {t.type === 'income' ? '+' : t.type === 'expense' ? '-' : ''}
-              {formatUZS(t.amount)}
+              {r.kind === 'income' ? '+' : r.kind === 'expense' ? '-' : ''}
+              {formatUZS(r.amount)}
             </span>
           </div>
         ))}
         {filtered.length === 0 && (
           <div className="py-12 text-center text-sm text-slate-400">
-            Kirim-chiqim yozuvlari yo'q (0 so'm)
+            Kirim-chiqim yozuvlari yo&apos;q (0 so&apos;m)
           </div>
         )}
       </div>

@@ -128,7 +128,12 @@ function MainAppShell() {
   // Exact Bito navigation state
   const [activeSection, setActiveSection] = useState<BitoSectionId>('analitika');
   const [activeSubItemId, setActiveSubItemId] = useState<string | null>(null);
+  const [showWarehouseStockOps, setShowWarehouseStockOps] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+
+  useEffect(() => {
+    setShowWarehouseStockOps(false);
+  }, [activeSubItemId, activeSection]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [headerSearchQuery, setHeaderSearchQuery] = useState('');
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
@@ -501,7 +506,8 @@ function MainAppShell() {
       activeSubItemId === 'st_qaytarish' ||
       activeSubItemId === 'st_chek' ||
       activeSubItemId === 'fin_kassa' ||
-      activeSubItemId === 'md_kassalar'
+      activeSubItemId === 'md_kassalar' ||
+      (activeSubItemId === 'wh_kirim_chiqim' && !showWarehouseStockOps)
   );
 
   const activeSubItem = activeSubItemId ? getBitoSubmenuItem(activeSubItemId) : undefined;
@@ -653,10 +659,16 @@ function MainAppShell() {
 
     // === INNER SUB-SCREENS ===
 
-    // Cashbox (EXACT Screenshot 6!)
-    if (activeSubItemId === 'fin_kassa' || activeSubItemId === 'md_kassalar') {
+    // Cashbox & Ombor -> Kirimlar (simple 1-day cashbox, open/close shift, uniform sold items list, Tarix)
+    if (
+      activeSubItemId === 'fin_kassa' ||
+      activeSubItemId === 'md_kassalar' ||
+      (activeSubItemId === 'wh_kirim_chiqim' && !showWarehouseStockOps)
+    ) {
+      const fromWarehouseKirim = activeSubItemId === 'wh_kirim_chiqim';
       return (
         <BitoCashboxView
+          key={activeSubItemId}
           ownerId={effectiveUid}
           userName={displayName}
           businessName={businessName}
@@ -668,7 +680,15 @@ function MainAppShell() {
           products={products}
           stockLevels={stockLevels}
           customers={customers}
-          onBack={() => setActiveSubItemId(null)}
+          initialTab={fromWarehouseKirim ? 'income' : 'all'}
+          headerTitlePrefix={fromWarehouseKirim ? 'Kirimlar' : 'Kassa'}
+          onOpenWarehouseInOut={
+            fromWarehouseKirim ? () => setShowWarehouseStockOps(true) : undefined
+          }
+          onBack={() => {
+            setShowWarehouseStockOps(false);
+            setActiveSubItemId(null);
+          }}
         />
       );
     }
@@ -1029,7 +1049,11 @@ function MainAppShell() {
                     <button
                       type="button"
                       onClick={() => {
-                        setActiveSubItemId(null);
+                        if (activeSubItemId === 'wh_kirim_chiqim' && showWarehouseStockOps) {
+                          setShowWarehouseStockOps(false);
+                        } else {
+                          setActiveSubItemId(null);
+                        }
                         setSearchOpen(false);
                         setHeaderSearchQuery('');
                       }}
