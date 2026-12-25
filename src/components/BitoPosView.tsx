@@ -178,6 +178,7 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
   );
   const [appliedPromo, setAppliedPromo] = useState<PromoCode | null>(null);
   const [busy, setBusy] = useState(false);
+  const [openShiftPromptOpen, setOpenShiftPromptOpen] = useState(false);
 
   // Compact Thermal Receipt Modal ("kichkina chek")
   const [lastReceipt, setLastReceipt] = useState<Sale | null>(null);
@@ -254,24 +255,38 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
 
   const todayKey = getTodayDateKey();
   const latestShift = useMemo(() => {
-    return [...cashboxShifts].sort((a, b) =>
-      a.openedAtIso < b.openedAtIso ? 1 : -1
-    )[0];
+    return [...cashboxShifts].sort((a, b) => {
+      const ta =
+        a.createdAt && typeof a.createdAt.toDate === 'function'
+          ? a.createdAt.toDate().getTime()
+          : new Date(a.openedAtIso).getTime();
+      const tb =
+        b.createdAt && typeof b.createdAt.toDate === 'function'
+          ? b.createdAt.toDate().getTime()
+          : new Date(b.openedAtIso).getTime();
+      return tb - ta;
+    })[0];
   }, [cashboxShifts]);
-  const isTodayShiftClosed = latestShift?.status === 'closed';
+  const hasOpenShift = latestShift?.status === 'open';
+  const totalUzsBalance = useMemo(
+    () =>
+      cashboxes
+        .filter((c) => c.currency !== 'USD')
+        .reduce((a, c) => a + c.balance, 0),
+    [cashboxes]
+  );
 
   const handleQuickOpenShift = async () => {
+    setBusy(true);
     try {
-      const openingBalance = cashboxes
-        .filter((c) => c.currency !== 'USD')
-        .reduce((a, c) => a + c.balance, 0);
       const countToday = cashboxShifts.filter((s) => s.dateKey === todayKey).length;
       const shiftId = createId(`shift_${todayKey.replace(/-/g, '')}`);
       const nowIso = new Date().toISOString();
+      const [yy, mm, dd] = todayKey.split('-');
       await dataSetDoc('cashboxShifts', shiftId, {
         ownerId,
         dateKey: todayKey,
-        shiftLabel: `${todayKey} · Smena #${countToday + 1}`,
+        shiftLabel: `${dd}.${mm}.${yy} · Smena #${countToday + 1}`,
         status: 'open',
         openedBy: userName || 'Kassir',
         closedBy: '',
@@ -286,15 +301,18 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
         paidOnline: 0,
         paidTransfer: 0,
         debtAdded: 0,
-        openingBalance,
-        closingBalance: openingBalance,
+        openingBalance: totalUzsBalance,
+        closingBalance: totalUzsBalance,
         note: '',
         createdAt: tsNow(),
         updatedAt: tsNow(),
       });
-      showSuccess('Yangi kassa smenasi ochildi');
+      setOpenShiftPromptOpen(false);
+      showSuccess('Yangi kassa ochildi! Endi bemalol savdo qilishingiz mumkin.');
     } catch (err) {
       showError(err, 'Kassani ochishda xatolik');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -407,6 +425,11 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
   };
 
   const handleOpenCheckout = () => {
+    if (!hasOpenShift) {
+      setOpenShiftPromptOpen(true);
+      showError(new Error('Savdo qilishdan oldin yangi kassa oching!'));
+      return;
+    }
     if (cart.length === 0) {
       setActiveTab('mahsulotlar');
       showError(new Error('Avval omborda bor tovarni tanlang!'));
@@ -450,6 +473,12 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
 
   const handleCompleteSale = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!hasOpenShift) {
+      setCheckoutOpen(false);
+      setOpenShiftPromptOpen(true);
+      showError(new Error('Savdo qilishdan oldin yangi kassa oching!'));
+      return;
+    }
     if (cart.length === 0) return;
 
     const safeWhId = activeWhId || warehouses[0]?.id || '';
@@ -801,17 +830,17 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
 
       {/* Active Tab Content */}
       <div className="flex-1 bg-[#F2F3F5] p-2 sm:p-3 no-print">
-        {isTodayShiftClosed && (
-          <div className="mb-2.5 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
-            <span className="text-amber-800 font-medium">
-              Oldingi kassa yopilgan ({latestShift?.shiftLabel}).
+        {!hasOpenShift && (
+          <div className="mb-2.5 bg-amber-50 border border-amber-300 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+            <span className="text-amber-900 font-semibold">
+              Savdo qilishdan oldin kassa oching!
             </span>
             <button
               type="button"
-              onClick={handleQuickOpenShift}
-              className="px-3 py-1.5 rounded-lg bg-[#0A3EFF] text-white font-semibold shrink-0 cursor-pointer"
+              onClick={() => setOpenShiftPromptOpen(true)}
+              className="px-3.5 py-1.5 rounded-lg bg-[#0A3EFF] hover:bg-[#0832D6] text-white font-bold shrink-0 cursor-pointer"
             >
-              Yangi kassa ochish
+              Kassa ochish
             </button>
           </div>
         )}
@@ -1390,35 +1419,81 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
                   />
                 </div>
               </div>
-            </div>
-
-            {debtDiff > 0 && (
-              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-2 text-xs">
-                <div className="flex justify-between font-semibold text-amber-800">
-                  <span>Nasiyaga yoziladi:</span>
-                  <span className="font-mono">{formatUZS(debtDiff)}</span>
+              {/* Explicit Qarz (Nasiya) input field right inside checkout */}
+              <div className="p-2.5 rounded-xl border border-amber-300 bg-amber-50/70 space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-amber-900 font-bold">Qarz (Nasiya)</label>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPaidCash('');
+                        setPaidCard('');
+                        setPaidOnline('');
+                        setPaidTransfer('');
+                      }}
+                      className="text-[10px] text-amber-800 font-semibold cursor-pointer underline"
+                    >
+                      Hammasi qarz
+                    </button>
+                  </div>
                 </div>
-                {!selectedCustomer ? (
-                  <button
-                    type="button"
-                    onClick={() => setCustomerModalOpen(true)}
-                    className="text-[#0A3EFF] font-semibold hover:underline cursor-pointer"
-                  >
-                    + Mijozni tanlash (majburiy)
-                  </button>
-                ) : (
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-700">Mijoz: {selectedCustomer.name}</span>
-                    <input
-                      type="date"
-                      value={nasiyaDueDate}
-                      onChange={(e) => setNasiyaDueDate(e.target.value)}
-                      className="px-2 py-1 border border-amber-200 rounded-lg bg-white"
-                    />
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min="0"
+                    max={grandTotal}
+                    value={debtDiff > 0 ? String(debtDiff) : ''}
+                    onChange={(e) => {
+                      const rawDebt = Math.max(0, Math.min(grandTotal, Number(e.target.value) || 0));
+                      const nonCash = cardNum + onlineNum + transferNum;
+                      const nextCash = Math.max(0, grandTotal - nonCash - rawDebt);
+                      setPaidCash(nextCash > 0 ? String(nextCash) : '');
+                    }}
+                    placeholder="0 (qarz yo'q bo'lsa bo'sh)"
+                    className="flex-1 px-2.5 py-2 bg-white border border-amber-300 rounded-lg text-sm font-mono font-semibold"
+                  />
+                  {debtDiff > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setPaidCash(String(cashNum + debtDiff))}
+                      className="px-2.5 py-2 bg-white border border-amber-200 rounded-lg text-[11px] font-semibold text-slate-600 cursor-pointer"
+                    >
+                      0
+                    </button>
+                  )}
+                </div>
+                {debtDiff > 0 && (
+                  <div className="pt-0.5 space-y-1.5">
+                    {!selectedCustomer ? (
+                      <button
+                        type="button"
+                        onClick={() => setCustomerModalOpen(true)}
+                        className="w-full py-2 rounded-lg bg-[#0A3EFF] text-white text-xs font-bold cursor-pointer"
+                      >
+                        + Mijozni tanlash (qarz uchun majburiy)
+                      </button>
+                    ) : (
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setCustomerModalOpen(true)}
+                          className="text-slate-800 font-semibold truncate hover:underline cursor-pointer"
+                        >
+                          Mijoz: {selectedCustomer.name}
+                        </button>
+                        <input
+                          type="date"
+                          value={nasiyaDueDate}
+                          onChange={(e) => setNasiyaDueDate(e.target.value)}
+                          className="px-2 py-1 border border-amber-200 rounded-lg bg-white shrink-0"
+                        />
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
-            )}
+            </div>
 
             <input
               type="text"
@@ -1499,9 +1574,9 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
         </div>
       )}
 
-      {/* Customer Picker Modal */}
+      {/* Customer Picker Modal (z-[60] so it sits ABOVE checkout modal!) */}
       {customerModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 no-print">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 p-4 no-print">
           <div className="bg-white rounded-2xl max-w-sm w-full p-5 space-y-3 border border-slate-200 max-h-[80vh] flex flex-col">
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900">Mijoz tanlash</h3>
@@ -1591,6 +1666,51 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
               {sales.length === 0 && (
                 <div className="py-10 text-center text-sm text-slate-400">Cheklar yo&apos;q</div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mandatory Open Cashbox Prompt Modal */}
+      {openShiftPromptOpen && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/60 p-4 no-print">
+          <div className="bg-white max-w-sm w-full rounded-2xl p-5 space-y-4 border border-slate-200 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900">Yangi kassa oching</h3>
+              <button
+                type="button"
+                onClick={() => setOpenShiftPromptOpen(false)}
+                className="p-1 text-slate-400 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Savdo qilishdan oldin bugungi <strong>yangi kassa</strong> ochilishi kerak. Shunda
+              bugungi savdolar kechagi kassa bilan aralashib ketmaydi.
+            </p>
+            <div className="p-3 rounded-xl bg-blue-50 border border-blue-100 text-xs flex items-center justify-between">
+              <span className="text-slate-700 font-medium">Boshlang‘ich qoldiq:</span>
+              <span className="font-mono font-bold text-[#0A3EFF]">
+                {formatUZS(totalUzsBalance)}
+              </span>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleQuickOpenShift}
+                className="flex-1 py-2.5 rounded-xl bg-[#0A3EFF] hover:bg-[#0832D6] text-white text-sm font-bold cursor-pointer"
+              >
+                {busy ? 'Ochilmoqda...' : 'Kassa ochish'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setOpenShiftPromptOpen(false)}
+                className="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold cursor-pointer"
+              >
+                Bekor
+              </button>
             </div>
           </div>
         </div>

@@ -279,6 +279,7 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
   const latestShift = sortedShifts[0];
   const hasAnyShift = sortedShifts.length > 0;
   const activeOpenShift = latestShift?.status === 'open' ? latestShift : null;
+  const hasOpenShift = Boolean(activeOpenShift);
   const isShiftClosed = hasAnyShift && !activeOpenShift;
 
   // Determine STRICTLY which transactions & sales belong to the ACTIVE screen!
@@ -359,10 +360,44 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
     });
   }, [currentShiftTx, selectedCbId, activeTab, searchText]);
 
-  const activeEntries = useMemo(
-    () => buildEntryGroups(visibleTx, saleById),
-    [visibleTx, saleById]
-  );
+  const activeEntries = useMemo(() => {
+    const groups = buildEntryGroups(visibleTx, saleById);
+    // Include pure Qarz (Nasiya) sales that have no cashbox transaction row
+    if (selectedCbId === 'all' && (activeTab === 'all' || activeTab === 'income')) {
+      const seenSaleIds = new Set<string>();
+      for (const g of groups) {
+        if (g.kind === 'sale_group' && g.referenceId) {
+          seenSaleIds.add(g.referenceId);
+        }
+      }
+      const q = searchText.trim().toLowerCase();
+      for (const s of currentShiftSales) {
+        if (s.status === 'returned' || s.debtAdded <= 0 || seenSaleIds.has(s.id)) {
+          continue;
+        }
+        if (q) {
+          const hit =
+            s.receiptNumber.toLowerCase().includes(q) ||
+            s.customerName.toLowerCase().includes(q) ||
+            String(s.totalAmount).includes(q) ||
+            String(s.debtAdded).includes(q) ||
+            'qarz'.includes(q) ||
+            'nasiya'.includes(q);
+          if (!hit) continue;
+        }
+        groups.push({
+          kind: 'sale_group',
+          key: `sale_debt_${s.id}`,
+          referenceId: s.id,
+          sale: s,
+          items: [],
+          totalAmount: s.debtAdded,
+          createdAt: toDateObj(s.createdAt),
+        });
+      }
+    }
+    return groups.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+  }, [visibleTx, saleById, selectedCbId, activeTab, searchText, currentShiftSales]);
 
   // Build separate History archive: ALL closed shifts + older dates with NO shift record
   const historyDays = useMemo(() => {
@@ -1003,12 +1038,36 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
 
       {/* Main Content — ONLY CURRENT SHIFT (yesterday NEVER mixes here!) */}
       <div className="flex-1 pb-24 px-3 pt-3 space-y-3 no-print">
+        {/* Visible, non-intrusive Kassalar tarixi bar */}
+        <button
+          type="button"
+          onClick={() => setHistoryOpen(true)}
+          className="w-full bg-white hover:bg-slate-50 rounded-xl border border-slate-200 px-3.5 py-2.5 flex items-center justify-between gap-2 shadow-2xs cursor-pointer transition-colors"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-[#E9EDFF] text-[#0A3EFF] flex items-center justify-center shrink-0">
+              <History className="w-4 h-4" />
+            </div>
+            <div className="text-left min-w-0">
+              <p className="text-[13px] font-bold text-slate-900 truncate">
+                Kassalar tarixi
+              </p>
+              <p className="text-[11px] text-slate-500 truncate">
+                Kechagi va barcha eski kassalar doimiy saqlangan
+              </p>
+            </div>
+          </div>
+          <span className="text-[11.5px] font-bold text-[#0A3EFF] bg-[#E9EDFF] px-2.5 py-1 rounded-lg shrink-0">
+            {historyDays.length} kun
+          </span>
+        </button>
+
         {/* Simple Active Cashbox Summary Card */}
         <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-2xs space-y-3">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
-                {isShiftClosed ? (
+                {!hasOpenShift ? (
                   <Lock className="w-4 h-4 text-amber-600 shrink-0" />
                 ) : (
                   <Unlock className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -1018,31 +1077,31 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
                     ? activeOpenShift.shiftLabel
                     : isShiftClosed
                     ? 'Kassa yopilgan'
-                    : `Bugungi kassa (${formatUzDate(todayKey)})`}
+                    : 'Kassa ochilmagan'}
                 </p>
               </div>
               <p className="text-[11.5px] text-slate-500 mt-0.5">
                 {activeOpenShift
-                  ? `Ochildi: ${getTimeStr(toDateObj(activeOpenShift.createdAt))} · Faqat shu kassa`
+                  ? `Ochildi: ${getTimeStr(toDateObj(activeOpenShift.createdAt))} · Bugungi savdolar shu yerda`
                   : isShiftClosed
-                  ? `Oldingi kassa Tarixda saqlangan`
-                  : `Bugun: ${formatUzDate(todayKey)} · Kechagilar Tarixda`}
+                  ? `Eski kassa Tarixda saqlangan · Yangi savdo uchun oching`
+                  : `Savdo qilishdan oldin yangi kassa oching`}
               </p>
             </div>
             <button
               type="button"
-              onClick={() => (isShiftClosed ? setOpenModalOpen(true) : openCloseModal())}
+              onClick={() => (!hasOpenShift ? setOpenModalOpen(true) : openCloseModal())}
               className={`px-3.5 py-2 rounded-xl text-white text-xs font-bold shrink-0 cursor-pointer transition-colors ${
-                isShiftClosed
+                !hasOpenShift
                   ? 'bg-[#0A3EFF] hover:bg-[#0832D6]'
                   : 'bg-slate-900 hover:bg-slate-800'
               }`}
             >
-              {isShiftClosed ? 'Yangi kassa ochish' : 'Kassani yopish'}
+              {!hasOpenShift ? 'Yangi kassa ochish' : 'Kassani yopish'}
             </button>
           </div>
 
-          <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 text-center">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-100 text-center">
             <div className="rounded-xl bg-emerald-50/70 py-2 px-1">
               <p className="text-[10.5px] text-emerald-800">Kirim</p>
               <p className="text-xs font-mono font-bold text-emerald-700 mt-0.5 truncate">
@@ -1055,6 +1114,12 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
                 {new Intl.NumberFormat('en-US').format(Math.round(shiftStats.totalExpense))}
               </p>
             </div>
+            <div className="rounded-xl bg-amber-50/80 py-2 px-1">
+              <p className="text-[10.5px] text-amber-800">Qarz (Nasiya)</p>
+              <p className="text-xs font-mono font-bold text-amber-700 mt-0.5 truncate">
+                {new Intl.NumberFormat('en-US').format(Math.round(shiftStats.debtAdded))}
+              </p>
+            </div>
             <div className="rounded-xl bg-blue-50/80 py-2 px-1">
               <p className="text-[10.5px] text-[#0A3EFF]">Kassada bor</p>
               <p className="text-xs font-mono font-bold text-[#0A3EFF] mt-0.5 truncate">
@@ -1065,25 +1130,35 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
             </div>
           </div>
 
-          {activeOpenShift && activeOpenShift.openingBalance > 0 && (
-            <p className="text-[11px] text-slate-500 text-center">
-              Yangi kassa boshlang‘ich qoldig‘i:{' '}
-              <strong className="font-mono text-slate-700">
-                {formatUZS(activeOpenShift.openingBalance)}
+          <div className="flex items-center justify-between text-[11.5px] px-1 text-slate-600">
+            <span>
+              Jami savdo ({shiftStats.salesCount} chek):{' '}
+              <strong className="font-mono text-slate-900">
+                {formatUZS(shiftStats.totalSales)}
               </strong>
-            </p>
-          )}
+            </span>
+            {activeOpenShift && activeOpenShift.openingBalance > 0 && (
+              <span className="truncate pl-2">
+                Boshi:{' '}
+                <strong className="font-mono text-slate-700">
+                  {new Intl.NumberFormat('en-US').format(Math.round(activeOpenShift.openingBalance))}
+                </strong>
+              </span>
+            )}
+          </div>
         </div>
 
-        {/* Closed shift empty state (calm & crystal clear) */}
-        {isShiftClosed && activeEntries.length === 0 ? (
+        {/* Closed / not-yet-opened shift empty state (calm & crystal clear) */}
+        {!hasOpenShift && activeEntries.length === 0 ? (
           <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-3">
             <Wallet className="w-10 h-10 text-slate-300 mx-auto" />
             <div className="space-y-1">
-              <p className="text-sm font-bold text-slate-800">Oldingi kassa yopilgan</p>
+              <p className="text-sm font-bold text-slate-800">
+                {isShiftClosed ? 'Oldingi kassa yopilgan' : 'Hali kassa ochilmagan'}
+              </p>
               <p className="text-xs text-slate-500">
-                Kechagi va oldingi barcha savdolar <strong>Tarix</strong> bo‘limida doimiy saqlangan.
-                Ertasi kungi savdoni boshlash uchun yangi kassa oching.
+                Kechagi va oldingi barcha savdolar <strong>Kassalar tarixi</strong> bo‘limida doimiy
+                saqlangan. Savdoni boshlashdan oldin yangi kassa oching.
               </p>
             </div>
             <div className="text-xs bg-slate-50 rounded-xl px-4 py-2.5 inline-block border border-slate-200">
@@ -1113,32 +1188,35 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
               Bu kassada hali operatsiya yo&apos;q (0 so&apos;m)
             </p>
             <p className="text-xs text-slate-400">
-              Yangi sotuv yoki kirim/xarajat qilsangiz shu yerda ko&apos;rinadi. Oldingi kunlar —{' '}
+              Yangi sotuv (Naqd, Terminal, Click, Bank, Qarz) yoki xarajat qilsangiz shu yerda
+              ko&apos;rinadi. Oldingi kunlar —{' '}
               <button
                 type="button"
                 onClick={() => setHistoryOpen(true)}
                 className="text-[#0A3EFF] font-semibold underline cursor-pointer"
               >
-                Tarix
+                Kassalar tarixi
               </button>{' '}
               bo&apos;limida.
             </p>
           </div>
         ) : (
           <div className="space-y-2.5">
-            {isShiftClosed && (
+            {!hasOpenShift && (
               <p className="text-[11px] font-semibold text-amber-700 px-1">
-                Kassa yopilgandan keyin qilingan operatsiyalar (yangi kassa oching):
+                Yangi kassa ochilmagan — aralashib ketmasligi uchun yuqoridan &quot;Yangi kassa ochish&quot;ni bosing:
               </p>
             )}
             {activeEntries.map((entry) => {
               if (entry.kind === 'sale_group') {
-                const isSplit =
-                  entry.items.length > 1 || (entry.sale && entry.sale.debtAdded > 0);
                 const sale = entry.sale;
+                const isPureDebt = entry.items.length === 0 && Boolean(sale && sale.debtAdded > 0);
+                const isSplit =
+                  !isPureDebt &&
+                  (entry.items.length > 1 || Boolean(sale && sale.debtAdded > 0));
                 const receiptCode =
                   sale?.receiptNumber ||
-                  entry.items[0].description.split(' ')[0] ||
+                  entry.items[0]?.description.split(' ')[0] ||
                   entry.referenceId.slice(-6);
                 const customerLabel = sale?.customerName || 'Umumiy xaridor';
                 const saleGrandTotal = sale ? sale.totalAmount : entry.totalAmount;
@@ -1147,7 +1225,9 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
                   <div
                     key={entry.key}
                     className={`bg-white rounded-xl border overflow-hidden shadow-2xs ${
-                      isSplit
+                      isPureDebt
+                        ? 'border-amber-300 border-l-4 border-l-amber-500'
+                        : isSplit
                         ? 'border-[#0A3EFF]/35 border-l-4 border-l-[#0A3EFF]'
                         : 'border-slate-200 border-l-4 border-l-emerald-500'
                     }`}
@@ -1158,6 +1238,11 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
                           <span className="text-[13px] font-bold text-[#1442E6]">
                             № {receiptCode}
                           </span>
+                          {isPureDebt && (
+                            <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+                              Qarz (Nasiya)
+                            </span>
+                          )}
                           {isSplit && (
                             <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-[#E9EDFF] text-[#0A3EFF]">
                               Aralash to&apos;lov
@@ -1353,7 +1438,9 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
             {/* Today's Simple Totals */}
             <div className="grid grid-cols-2 gap-2 text-xs">
               <div className="p-3 rounded-xl bg-blue-50 border border-blue-100">
-                <p className="text-slate-600">Jami savdo ({shiftStats.salesCount} chek)</p>
+                <p className="text-slate-600">
+                  Hammasi qo&apos;shilgan jami ({shiftStats.salesCount} chek)
+                </p>
                 <p className="text-sm font-mono font-bold text-[#0A3EFF] mt-0.5">
                   {formatUZS(shiftStats.totalSales)}
                 </p>
@@ -1384,25 +1471,46 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
                 <span className="text-slate-600">Bank o&apos;tkazma</span>
                 <span className="font-mono font-semibold">{formatUZS(shiftStats.paidTransfer)}</span>
               </div>
-              {shiftStats.debtAdded > 0 && (
-                <div className="px-3.5 py-2 flex justify-between text-amber-700">
-                  <span>Nasiya</span>
-                  <span className="font-mono font-semibold">{formatUZS(shiftStats.debtAdded)}</span>
-                </div>
-              )}
+              <div className="px-3.5 py-2 flex justify-between text-amber-800 bg-amber-50/40">
+                <span>Qarz (Nasiya)</span>
+                <span className="font-mono font-semibold">{formatUZS(shiftStats.debtAdded)}</span>
+              </div>
+              <div className="px-3.5 py-2 flex justify-between text-rose-700">
+                <span>Chiqim (xarajat)</span>
+                <span className="font-mono font-semibold">-{formatUZS(shiftStats.totalExpense)}</span>
+              </div>
+              <div className="px-3.5 py-2 flex justify-between bg-blue-50/50 font-bold text-[#0A3EFF]">
+                <span>Hozir kassada bor (jami)</span>
+                <span className="font-mono">{formatUZS(totalBalanceUzs)}</span>
+              </div>
             </div>
 
             {/* Take-Home Money Deduction Section */}
             <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2.5 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <p className="font-bold text-slate-900">Uyga olib ketish (kassadan ayirish)</p>
-                <button
-                  type="button"
-                  onClick={() => setTakeHomeInput(String(Math.max(0, cbCurrentBal)))}
-                  className="text-[11px] font-semibold text-[#0A3EFF] hover:underline cursor-pointer"
-                >
-                  Hammasini olish
-                </button>
+              <div className="space-y-1.5">
+                <p className="font-bold text-slate-900">
+                  Qancha pulni o&apos;zlashtirasiz? (uyga olib ketish)
+                </p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setTakeHomeInput('')}
+                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                      takeHomeNum === 0
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-700 border-amber-300'
+                    }`}
+                  >
+                    0 so&apos;m
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTakeHomeInput(String(Math.max(0, cbCurrentBal)))}
+                    className="px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-[11px] font-semibold text-[#0A3EFF] hover:bg-blue-50 cursor-pointer"
+                  >
+                    Hammasini
+                  </button>
+                </div>
               </div>
               <select
                 value={selectedTakeHomeCb?.id || ''}
@@ -1415,33 +1523,22 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
                   </option>
                 ))}
               </select>
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  value={takeHomeInput}
-                  onChange={(e) => setTakeHomeInput(e.target.value.replace(/[^0-9]/g, ''))}
-                  placeholder="0 (uyga olmasangiz bo'sh qoldiring)"
-                  className="flex-1 px-3 py-2.5 bg-white border border-amber-300 rounded-lg text-sm font-mono font-semibold focus:outline-none focus:border-[#0A3EFF]"
-                />
-                {takeHomeNum > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setTakeHomeInput('')}
-                    className="px-2.5 py-2 text-slate-600 bg-white border border-slate-200 rounded-lg font-semibold cursor-pointer"
-                  >
-                    0
-                  </button>
-                )}
-              </div>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={takeHomeInput}
+                onChange={(e) => setTakeHomeInput(e.target.value.replace(/[^0-9]/g, ''))}
+                placeholder="0 (uyga olmasangiz bo'sh qoldiring)"
+                className="w-full px-3 py-2.5 bg-white border border-amber-300 rounded-lg text-sm font-mono font-semibold focus:outline-none focus:border-[#0A3EFF]"
+              />
               {selectedTakeHomeCb && (
                 <div className="space-y-1 pt-1 text-[11.5px] font-mono">
                   <div className="flex justify-between text-slate-600">
-                    <span>Hozir bor:</span>
+                    <span>Hozir kassada bor:</span>
                     <span>{formatCurrency(selectedTakeHomeCb.balance, selectedTakeHomeCb.currency)}</span>
                   </div>
                   <div className="flex justify-between text-rose-700">
-                    <span>Uyga olinadi:</span>
+                    <span>O&apos;zlashtiriladi (uyga):</span>
                     <span>-{formatCurrency(takeHomeNum, selectedTakeHomeCb.currency)}</span>
                   </div>
                   <div className="flex justify-between font-bold text-emerald-800 border-t border-amber-200 pt-1">
@@ -1634,6 +1731,12 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
                                   Qoldiq: {formatUZS(sh.closingBalance)}
                                 </span>
                               </div>
+                              {(sh.totalSales > 0 || sh.debtAdded > 0) && (
+                                <p className="text-[11px] font-mono text-slate-500">
+                                  Savdo: {formatUZS(sh.totalSales)}
+                                  {sh.debtAdded > 0 ? ` · Qarz: ${formatUZS(sh.debtAdded)}` : ''}
+                                </p>
+                              )}
                               {editingShiftId === sh.id ? (
                                 <div className="flex gap-1.5">
                                   <input
