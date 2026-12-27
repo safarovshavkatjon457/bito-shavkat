@@ -1278,6 +1278,9 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
                       <p className="text-[11px] text-slate-500 truncate mt-0.5">
                         {methodLabel}
                         {customerPart} · {getTimeStr(entry.createdAt)}
+                        {sale && sale.discountAmount > 0 && !isReturned
+                          ? ` · -${new Intl.NumberFormat('en-US').format(Math.round(sale.discountAmount))}`
+                          : ''}
                         {isReturned ? ' · Qaytarilgan' : ''}
                       </p>
                     </div>
@@ -1824,6 +1827,9 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
                                 <p className="text-[11px] text-slate-500 truncate mt-0.5">
                                   № {receiptCode} · {methodLabel}
                                   {customerPart} · {getTimeStr(entry.createdAt)}
+                                  {sale && sale.discountAmount > 0 && !isReturned
+                                    ? ` · -${new Intl.NumberFormat('en-US').format(Math.round(sale.discountAmount))}`
+                                    : ''}
                                   {isReturned ? ' · Qaytarilgan' : ''}
                                 </p>
                               </div>

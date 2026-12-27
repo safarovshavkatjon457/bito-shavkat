@@ -172,6 +172,7 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
   const [discountMode, setDiscountMode] = useState<'uzs' | 'percent'>('uzs');
   const [discountInput, setDiscountInput] = useState('');
   const [qtyDrafts, setQtyDrafts] = useState<Record<string, string>>({});
+  const [priceDrafts, setPriceDrafts] = useState<Record<string, string>>({});
   const [payNote, setPayNote] = useState('');
   const [nasiyaDueDate, setNasiyaDueDate] = useState(
     new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10)
@@ -435,6 +436,7 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
       showError(new Error('Avval omborda bor tovarni tanlang!'));
       return;
     }
+    setPriceDrafts({});
     setDiscountMode('uzs');
     setDiscountInput(currentReceipt.discountAmount > 0 ? String(currentReceipt.discountAmount) : '');
     setPaidCash(String(grandTotal));
@@ -445,6 +447,63 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
     setBankTransferName('');
     setPayNote('');
     setCheckoutOpen(true);
+  };
+
+  const applyItemUnitPrice = (productId: string, raw: string) => {
+    const clean = raw.replace(/[^0-9]/g, '');
+    setPriceDrafts((prev) => ({ ...prev, [productId]: clean }));
+    const nextPrice = clean === '' ? 0 : Math.max(0, Number(clean) || 0);
+    const nextItems = cart.map((it) =>
+      it.productId === productId
+        ? { ...it, unitPrice: nextPrice, total: Math.round(it.qty * nextPrice) }
+        : it
+    );
+    const nextSubtotal = nextItems.reduce((sum, item) => sum + item.total, 0);
+    const nextPromoDisc = appliedPromo
+      ? Math.round((nextSubtotal * appliedPromo.discountPercent) / 100)
+      : 0;
+    const nextRecDisc =
+      discountMode === 'percent' && discountInput
+        ? Math.min(nextSubtotal, Math.round((nextSubtotal * Math.min(100, Number(discountInput) || 0)) / 100))
+        : Math.min(nextSubtotal, currentReceipt.discountAmount);
+    updateCurrentReceipt((r) => ({ ...r, items: nextItems, discountAmount: nextRecDisc }));
+    const nextGrand = Math.max(0, nextSubtotal - Math.min(nextSubtotal, nextRecDisc + nextPromoDisc));
+    const hasSplit =
+      (Number(paidCard) || 0) > 0 ||
+      (Number(paidOnline) || 0) > 0 ||
+      (Number(paidTransfer) || 0) > 0;
+    if (!hasSplit) {
+      setPaidCash(String(nextGrand));
+    }
+  };
+
+  const resetItemUnitPrice = (productId: string) => {
+    const prod = products.find((p) => p.id === productId);
+    if (!prod) return;
+    setPriceDrafts((prev) => {
+      const next = { ...prev };
+      delete next[productId];
+      return next;
+    });
+    const nextItems = cart.map((it) =>
+      it.productId === productId
+        ? { ...it, unitPrice: prod.salePrice, total: Math.round(it.qty * prod.salePrice) }
+        : it
+    );
+    const nextSubtotal = nextItems.reduce((sum, item) => sum + item.total, 0);
+    const nextPromoDisc = appliedPromo
+      ? Math.round((nextSubtotal * appliedPromo.discountPercent) / 100)
+      : 0;
+    const nextRecDisc = Math.min(nextSubtotal, currentReceipt.discountAmount);
+    updateCurrentReceipt((r) => ({ ...r, items: nextItems, discountAmount: nextRecDisc }));
+    const nextGrand = Math.max(0, nextSubtotal - Math.min(nextSubtotal, nextRecDisc + nextPromoDisc));
+    const hasSplit =
+      (Number(paidCard) || 0) > 0 ||
+      (Number(paidOnline) || 0) > 0 ||
+      (Number(paidTransfer) || 0) > 0;
+    if (!hasSplit) {
+      setPaidCash(String(nextGrand));
+    }
   };
 
   const applyCheckoutDiscount = (raw: string, mode: 'uzs' | 'percent') => {
@@ -514,13 +573,17 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
     }
     setBusy(true);
     try {
+      const perItemReduction = cart.reduce((sum, it) => {
+        const origPrice = products.find((p) => p.id === it.productId)?.salePrice ?? it.unitPrice;
+        return sum + Math.max(0, Math.round((origPrice - it.unitPrice) * it.qty));
+      }, 0);
       const createdSale = await executePosSale({
         ownerId,
         warehouseId: safeWhId,
         customer: selectedCustomer,
         items: cart,
-        subtotal,
-        discountAmount: discountTotal,
+        subtotal: subtotal + perItemReduction,
+        discountAmount: discountTotal + perItemReduction,
         bonusRedeemed: 0,
         promoCode: appliedPromo,
         totalAmount: grandTotal,
@@ -546,6 +609,7 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
         discountAmount: 0,
       }));
       setQtyDrafts({});
+      setPriceDrafts({});
       setDiscountInput('');
       setPaidCash('');
       setPaidCard('');
@@ -1217,6 +1281,64 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
               >
                 <X className="w-5 h-5" />
               </button>
+            </div>
+
+            {/* Per-item selling price override (arzonroq sotish) */}
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
+              <p className="font-semibold text-slate-700">
+                Tovar narxini arzonlashtirish (sotish narxi)
+              </p>
+              <div className="space-y-2">
+                {cart.map((it) => {
+                  const origPrice = products.find((p) => p.id === it.productId)?.salePrice ?? it.unitPrice;
+                  const diffPerUnit = origPrice - it.unitPrice;
+                  const draftVal =
+                    priceDrafts[it.productId] !== undefined
+                      ? priceDrafts[it.productId]
+                      : String(it.unitPrice);
+                  return (
+                    <div
+                      key={it.productId}
+                      className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-lg px-2.5 py-2"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="font-semibold text-slate-900 truncate">
+                          {it.name} · {fmtShortNum(it.qty)} {unitShort(it.unit)}
+                        </p>
+                        <div className="flex items-center gap-1.5 flex-wrap text-[10.5px]">
+                          <span className={diffPerUnit > 0 ? 'text-slate-400 line-through' : 'text-slate-500'}>
+                            Asl: {formatUZS(origPrice)}
+                          </span>
+                          {diffPerUnit > 0 && (
+                            <span className="font-semibold text-emerald-700 font-mono">
+                              -{formatUZS(Math.round(diffPerUnit * it.qty))}
+                            </span>
+                          )}
+                          {diffPerUnit !== 0 && (
+                            <button
+                              type="button"
+                              onClick={() => resetItemUnitPrice(it.productId)}
+                              className="text-[#0A3EFF] font-semibold cursor-pointer"
+                            >
+                              Qaytarish
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={draftVal}
+                        onChange={(e) => applyItemUnitPrice(it.productId, e.target.value)}
+                        onFocus={(e) => e.target.select()}
+                        placeholder="0"
+                        aria-label={`${it.name} sotish narxi`}
+                        className="w-28 px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm font-mono font-bold text-right text-slate-900 focus:border-[#0A3EFF] focus:outline-none shrink-0"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Skidka (Chegirma) inside checkout modal */}
