@@ -68,6 +68,16 @@ function fmtShortNum(n: number): string {
   return new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(n);
 }
 
+function fmtDotNumber(raw: string | number): string {
+  const digits = String(raw ?? '').replace(/[^0-9]/g, '');
+  if (!digits) return '';
+  return digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}
+
+function stripDigits(raw: string): string {
+  return raw.replace(/[^0-9]/g, '');
+}
+
 function unitShort(unit: Product['unit']): string {
   if (unit === 'm3') return 'm³';
   if (unit === 'm2') return 'm²';
@@ -89,7 +99,47 @@ function getTodayDateKey(): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-const ONLINE_PROVIDER_PRESETS = ['Click', 'Payme', 'Uzum Bank', 'Oson', 'Paynet'];
+const ONLINE_PROVIDER_PRESETS = [
+  'Click',
+  'Payme',
+  'Uzum Bank',
+  'Oson',
+  'Paynet',
+  'Xazna',
+  'Anorbank',
+  'Alif',
+  'Payze',
+  'Apelsin',
+  'Hamkor',
+  'Ipak Yo‘li',
+  'TBC Bank',
+  'Kapitalbank',
+];
+
+const QUICK_PAY_OPTIONS: Array<{
+  id: string;
+  label: string;
+  kind: 'cash' | 'debt' | 'online' | 'card' | 'other';
+}> = [
+  { id: 'Naqd', label: 'Naqd', kind: 'cash' },
+  { id: 'Click', label: 'Click', kind: 'online' },
+  { id: 'Payme', label: 'Payme', kind: 'online' },
+  { id: 'Uzum Bank', label: 'Uzum Bank', kind: 'online' },
+  { id: 'Oson', label: 'Oson', kind: 'online' },
+  { id: 'Paynet', label: 'Paynet', kind: 'online' },
+  { id: 'Uzcard', label: 'Uzcard', kind: 'card' },
+  { id: 'Humo', label: 'Humo', kind: 'card' },
+  { id: 'Xazna', label: 'Xazna', kind: 'online' },
+  { id: 'Anorbank', label: 'Anorbank', kind: 'online' },
+  { id: 'Alif', label: 'Alif', kind: 'online' },
+  { id: 'Payze', label: 'Payze', kind: 'online' },
+  { id: 'Apelsin', label: 'Apelsin', kind: 'online' },
+  { id: 'Hamkor', label: 'Hamkor', kind: 'online' },
+  { id: 'Ipak Yo‘li', label: 'Ipak Yo‘li', kind: 'online' },
+  { id: 'TBC Bank', label: 'TBC Bank', kind: 'online' },
+  { id: 'Qarz', label: 'Qarz', kind: 'debt' },
+  { id: 'Boshqa', label: 'Boshqa', kind: 'other' },
+];
 
 export const BitoPosView: React.FC<BitoPosViewProps> = ({
   ownerId,
@@ -180,6 +230,9 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
   const [appliedPromo, setAppliedPromo] = useState<PromoCode | null>(null);
   const [busy, setBusy] = useState(false);
   const [openShiftPromptOpen, setOpenShiftPromptOpen] = useState(false);
+  const [otherPayOpen, setOtherPayOpen] = useState(false);
+  const [selectedCardLabel, setSelectedCardLabel] = useState<'Uzcard' | 'Humo'>('Uzcard');
+  const [activePayChannel, setActivePayChannel] = useState<'cash' | 'online' | 'card' | 'transfer'>('cash');
 
   // Compact Thermal Receipt Modal ("kichkina chek")
   const [lastReceipt, setLastReceipt] = useState<Sale | null>(null);
@@ -437,6 +490,8 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
       return;
     }
     setPriceDrafts({});
+    setOtherPayOpen(false);
+    setActivePayChannel('cash');
     setDiscountMode('uzs');
     setDiscountInput(currentReceipt.discountAmount > 0 ? String(currentReceipt.discountAmount) : '');
     setPaidCash(String(grandTotal));
@@ -507,7 +562,10 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
   };
 
   const applyCheckoutDiscount = (raw: string, mode: 'uzs' | 'percent') => {
-    const clean = raw.replace(/[^0-9.,]/g, '').replace(',', '.');
+    const clean =
+      mode === 'uzs'
+        ? stripDigits(raw)
+        : raw.replace(/[^0-9.,]/g, '').replace(',', '.');
     setDiscountInput(clean);
     const num = Math.max(0, Number(clean) || 0);
     const nextDisc =
@@ -529,6 +587,91 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
   const paidSum = cashNum + cardNum + onlineNum + transferNum;
   const debtDiff = Math.max(0, grandTotal - paidSum);
   const remainingToAssign = Math.max(0, grandTotal - paidSum);
+
+  const handleQuickPaySelect = (opt: (typeof QUICK_PAY_OPTIONS)[number]) => {
+    if (opt.kind === 'cash') {
+      setActivePayChannel('cash');
+      setPaidCash(String(grandTotal));
+      setPaidCard('');
+      setPaidOnline('');
+      setPaidTransfer('');
+      setOtherPayOpen(false);
+      return;
+    }
+    if (opt.kind === 'debt') {
+      setPaidCash('');
+      setPaidCard('');
+      setPaidOnline('');
+      setPaidTransfer('');
+      setOtherPayOpen(false);
+      return;
+    }
+    if (opt.kind === 'card') {
+      setActivePayChannel('card');
+      setSelectedCardLabel(opt.id === 'Humo' ? 'Humo' : 'Uzcard');
+      setPaidCash('');
+      setPaidCard(String(grandTotal));
+      setPaidOnline('');
+      setPaidTransfer('');
+      setOtherPayOpen(true);
+      return;
+    }
+    if (opt.kind === 'online') {
+      setActivePayChannel('online');
+      setOnlineProviderName(opt.label);
+      setPaidCash('');
+      setPaidCard('');
+      setPaidOnline(String(grandTotal));
+      setPaidTransfer('');
+      setOtherPayOpen(true);
+      return;
+    }
+    setOtherPayOpen(true);
+  };
+
+  const handleDebtInputChange = (rawValue: string) => {
+    const rawDebt = Math.max(0, Math.min(grandTotal, Number(stripDigits(rawValue)) || 0));
+    const targetPaid = Math.max(0, grandTotal - rawDebt);
+    let nextCash = cashNum;
+    let nextOnline = onlineNum;
+    let nextCard = cardNum;
+    let nextTransfer = transferNum;
+    const currentPaid = nextCash + nextOnline + nextCard + nextTransfer;
+
+    if (currentPaid > targetPaid) {
+      let toReduce = currentPaid - targetPaid;
+      const takeCash = Math.min(nextCash, toReduce);
+      nextCash -= takeCash;
+      toReduce -= takeCash;
+
+      const takeOnline = Math.min(nextOnline, toReduce);
+      nextOnline -= takeOnline;
+      toReduce -= takeOnline;
+
+      const takeCard = Math.min(nextCard, toReduce);
+      nextCard -= takeCard;
+      toReduce -= takeCard;
+
+      const takeTransfer = Math.min(nextTransfer, toReduce);
+      nextTransfer -= takeTransfer;
+    } else if (currentPaid < targetPaid) {
+      const toAdd = targetPaid - currentPaid;
+      if (activePayChannel === 'online') {
+        nextOnline += toAdd;
+      } else if (activePayChannel === 'card') {
+        nextCard += toAdd;
+      } else if (activePayChannel === 'transfer') {
+        nextTransfer += toAdd;
+      } else {
+        nextCash += toAdd;
+      }
+    }
+
+    setPaidCash(nextCash > 0 ? String(nextCash) : '');
+    setPaidOnline(nextOnline > 0 ? String(nextOnline) : '');
+    setPaidCard(nextCard > 0 ? String(nextCard) : '');
+    setPaidTransfer(nextTransfer > 0 ? String(nextTransfer) : '');
+  };
 
   const handleCompleteSale = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -567,10 +710,6 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
       }
     }
 
-    if (debtDiff > 0 && !selectedCustomer) {
-      showError(new Error("Nasiya savdo uchun mijozni tanlang (👤+ tugmasi)."));
-      return;
-    }
     setBusy(true);
     try {
       const perItemReduction = cart.reduce((sum, it) => {
@@ -1328,7 +1467,7 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
                       <input
                         type="text"
                         inputMode="numeric"
-                        value={draftVal}
+                        value={fmtDotNumber(draftVal)}
                         onChange={(e) => applyItemUnitPrice(it.productId, e.target.value)}
                         onFocus={(e) => e.target.select()}
                         placeholder="0"
@@ -1381,10 +1520,10 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
               <div className="flex items-center gap-2">
                 <input
                   type="text"
-                  inputMode="decimal"
-                  value={discountInput}
+                  inputMode={discountMode === 'percent' ? 'decimal' : 'numeric'}
+                  value={discountMode === 'uzs' ? fmtDotNumber(discountInput) : discountInput}
                   onChange={(e) => applyCheckoutDiscount(e.target.value, discountMode)}
-                  placeholder={discountMode === 'percent' ? 'Masalan: 10' : 'Masalan: 50000'}
+                  placeholder={discountMode === 'percent' ? 'Masalan: 10' : 'Masalan: 50.000'}
                   className="flex-1 px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm font-mono focus:border-[#0A3EFF] focus:outline-none"
                 />
                 {discountTotal > 0 && (
@@ -1413,139 +1552,80 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
             </div>
 
             <div className="space-y-2.5 text-xs">
+              {/* Universal quick payment methods row with Naqd FIRST */}
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-semibold text-slate-600">To&apos;lov turi:</p>
+                <div className="flex flex-wrap gap-1.5">
+                  {QUICK_PAY_OPTIONS.map((opt) => {
+                    const isActive =
+                      opt.kind === 'cash'
+                        ? cashNum > 0 && cardNum === 0 && onlineNum === 0 && transferNum === 0 && debtDiff === 0
+                        : opt.kind === 'debt'
+                        ? debtDiff > 0 && paidSum === 0
+                        : opt.kind === 'online'
+                        ? onlineNum > 0 && onlineProviderName === opt.label
+                        : opt.kind === 'card'
+                        ? cardNum > 0 && selectedCardLabel === opt.id
+                        : transferNum > 0;
+                    const activeCls =
+                      opt.kind === 'cash'
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : opt.kind === 'debt'
+                        ? 'bg-amber-500 text-white border-amber-500'
+                        : 'bg-[#0A3EFF] text-white border-[#0A3EFF]';
+                    const idleCls =
+                      opt.kind === 'cash'
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-300 font-bold'
+                        : opt.kind === 'debt'
+                        ? 'bg-amber-50 text-amber-800 border-amber-300 font-semibold'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50';
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => handleQuickPaySelect(opt)}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] border transition-colors cursor-pointer ${
+                          isActive ? activeCls : idleCls
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Primary simple choices: Naqd & Qarz */}
               <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-slate-600 font-medium">Naqd</label>
-                    {remainingToAssign > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setPaidCash(String(cashNum + remainingToAssign))}
-                        className="text-[10px] text-[#0A3EFF] font-semibold cursor-pointer"
-                      >
-                        Qoldiq
-                      </button>
-                    )}
+                <div className="p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/50 space-y-1.5">
+                  <div className="flex items-center justify-between gap-1">
+                    <label className="text-emerald-900 font-bold">Naqd</label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPaidCash(String(grandTotal));
+                        setPaidCard('');
+                        setPaidOnline('');
+                        setPaidTransfer('');
+                      }}
+                      className="text-[10px] text-emerald-700 font-semibold cursor-pointer underline"
+                    >
+                      Hammasi
+                    </button>
                   </div>
                   <input
-                    type="number"
-                    min="0"
-                    value={paidCash}
-                    onChange={(e) => setPaidCash(e.target.value)}
-                    placeholder="0"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono"
-                  />
-                </div>
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-slate-600 font-medium">Terminal</label>
-                    {remainingToAssign > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setPaidCard(String(cardNum + remainingToAssign))}
-                        className="text-[10px] text-[#0A3EFF] font-semibold cursor-pointer"
-                      >
-                        Qoldiq
-                      </button>
-                    )}
-                  </div>
-                  <input
-                    type="number"
-                    min="0"
-                    value={paidCard}
-                    onChange={(e) => setPaidCard(e.target.value)}
-                    placeholder="0"
-                    className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono"
-                  />
-                </div>
-              </div>
-
-              {/* Online payment (Click / Payme / Uzum / etc.) with editable provider name */}
-              <div className="p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-slate-700 font-semibold">Klik / Payme / Onlayn</label>
-                  {remainingToAssign > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setPaidOnline(String(onlineNum + remainingToAssign))}
-                      className="text-[10px] text-[#0A3EFF] font-semibold cursor-pointer"
-                    >
-                      Qoldiq
-                    </button>
-                  )}
-                </div>
-                <div className="flex flex-wrap gap-1">
-                  {ONLINE_PROVIDER_PRESETS.map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      onClick={() => setOnlineProviderName(preset)}
-                      className={`px-2 py-0.5 rounded-md text-[11px] font-medium border cursor-pointer ${
-                        onlineProviderName === preset
-                          ? 'bg-[#0A3EFF] text-white border-[#0A3EFF]'
-                          : 'bg-white text-slate-600 border-slate-200'
-                      }`}
-                    >
-                      {preset}
-                    </button>
-                  ))}
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <input
                     type="text"
-                    value={onlineProviderName}
-                    onChange={(e) => setOnlineProviderName(e.target.value)}
-                    placeholder="Nomi (Click, Payme...)"
-                    className="w-full px-2.5 py-2 bg-white border border-slate-200 rounded-lg text-xs"
-                  />
-                  <input
-                    type="number"
-                    min="0"
-                    value={paidOnline}
-                    onChange={(e) => setPaidOnline(e.target.value)}
-                    placeholder="Summa"
-                    className="w-full px-2.5 py-2 bg-white border border-slate-200 rounded-lg text-sm font-mono"
+                    inputMode="numeric"
+                    value={fmtDotNumber(paidCash)}
+                    onChange={(e) => setPaidCash(stripDigits(e.target.value))}
+                    placeholder="0"
+                    className="w-full px-2.5 py-2 bg-white border border-emerald-300 rounded-lg text-sm font-mono font-bold text-emerald-800 focus:outline-none focus:border-[#0A3EFF]"
                   />
                 </div>
-              </div>
 
-              {/* Bank transfer with editable bank name */}
-              <div className="p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-slate-700 font-semibold">Bank o&apos;tkazma</label>
-                  {remainingToAssign > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setPaidTransfer(String(transferNum + remainingToAssign))}
-                      className="text-[10px] text-[#0A3EFF] font-semibold cursor-pointer"
-                    >
-                      Qoldiq
-                    </button>
-                  )}
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="text"
-                    value={bankTransferName}
-                    onChange={(e) => setBankTransferName(e.target.value)}
-                    placeholder="Bank nomi (Kapitalbank...)"
-                    className="w-full px-2.5 py-2 bg-white border border-slate-200 rounded-lg text-xs"
-                  />
-                  <input
-                    type="number"
-                    min="0"
-                    value={paidTransfer}
-                    onChange={(e) => setPaidTransfer(e.target.value)}
-                    placeholder="Summa"
-                    className="w-full px-2.5 py-2 bg-white border border-slate-200 rounded-lg text-sm font-mono"
-                  />
-                </div>
-              </div>
-              {/* Explicit Qarz (Nasiya) input field right inside checkout */}
-              <div className="p-2.5 rounded-xl border border-amber-300 bg-amber-50/70 space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-amber-900 font-bold">Qarz (Nasiya)</label>
-                  <div className="flex items-center gap-2">
+                <div className="p-2.5 rounded-xl border border-amber-300 bg-amber-50/70 space-y-1.5">
+                  <div className="flex items-center justify-between gap-1">
+                    <label className="text-amber-900 font-bold">Qarz</label>
                     <button
                       type="button"
                       onClick={() => {
@@ -1556,74 +1636,196 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
                       }}
                       className="text-[10px] text-amber-800 font-semibold cursor-pointer underline"
                     >
-                      Hammasi qarz
+                      Hammasi
                     </button>
                   </div>
-                </div>
-                <div className="flex items-center gap-2">
                   <input
-                    type="number"
-                    min="0"
-                    max={grandTotal}
-                    value={debtDiff > 0 ? String(debtDiff) : ''}
-                    onChange={(e) => {
-                      const rawDebt = Math.max(0, Math.min(grandTotal, Number(e.target.value) || 0));
-                      const nonCash = cardNum + onlineNum + transferNum;
-                      const nextCash = Math.max(0, grandTotal - nonCash - rawDebt);
-                      setPaidCash(nextCash > 0 ? String(nextCash) : '');
-                    }}
-                    placeholder="0 (qarz yo'q bo'lsa bo'sh)"
-                    className="flex-1 px-2.5 py-2 bg-white border border-amber-300 rounded-lg text-sm font-mono font-semibold"
+                    type="text"
+                    inputMode="numeric"
+                    value={debtDiff > 0 ? fmtDotNumber(debtDiff) : ''}
+                    onChange={(e) => handleDebtInputChange(e.target.value)}
+                    placeholder="0"
+                    className="w-full px-2.5 py-2 bg-white border border-amber-300 rounded-lg text-sm font-mono font-bold text-amber-800 focus:outline-none focus:border-[#0A3EFF]"
                   />
-                  {debtDiff > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setPaidCash(String(cashNum + debtDiff))}
-                      className="px-2.5 py-2 bg-white border border-amber-200 rounded-lg text-[11px] font-semibold text-slate-600 cursor-pointer"
-                    >
-                      0
-                    </button>
-                  )}
                 </div>
-                {debtDiff > 0 && (
-                  <div className="pt-0.5 space-y-1.5">
-                    {!selectedCustomer ? (
-                      <button
-                        type="button"
-                        onClick={() => setCustomerModalOpen(true)}
-                        className="w-full py-2 rounded-lg bg-[#0A3EFF] text-white text-xs font-bold cursor-pointer"
-                      >
-                        + Mijozni tanlash (qarz uchun majburiy)
-                      </button>
-                    ) : (
-                      <div className="flex items-center justify-between gap-2">
+              </div>
+
+              {/* Optional customer picker when Qarz > 0 (never blocks checkout!) */}
+              {debtDiff > 0 && (
+                <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-amber-50/40 border border-amber-200">
+                  <button
+                    type="button"
+                    onClick={() => setCustomerModalOpen(true)}
+                    className="text-xs font-semibold text-[#0A3EFF] hover:underline truncate cursor-pointer"
+                  >
+                    {selectedCustomer
+                      ? `Mijoz: ${selectedCustomer.name}`
+                      : '+ Mijoz tanlash (ixtiyoriy)'}
+                  </button>
+                  <label className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-900 shrink-0">
+                    <span>Qachon:</span>
+                    <input
+                      type="date"
+                      value={nasiyaDueDate}
+                      onChange={(e) => setNasiyaDueDate(e.target.value)}
+                      className="px-2 py-1 border border-amber-200 rounded-lg bg-white text-[11px] font-normal text-slate-800 shrink-0"
+                    />
+                  </label>
+                </div>
+              )}
+
+              {/* Collapsible Terminal / Click / Payme / Bank section so main checkout stays ultra-simple */}
+              <button
+                type="button"
+                onClick={() => setOtherPayOpen((v) => !v)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 flex items-center justify-between text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                <span>
+                  Boshqa to&apos;lov (Click / Payme / Uzum / Terminal / Bank)
+                  {cardNum + onlineNum + transferNum > 0
+                    ? ` · ${formatUZS(cardNum + onlineNum + transferNum)}`
+                    : ''}
+                </span>
+                <span className="text-[#0A3EFF]">{otherPayOpen ? 'Yopish' : 'Ochish'}</span>
+              </button>
+
+              {(otherPayOpen || cardNum + onlineNum + transferNum > 0) && (
+                <div className="space-y-2.5 p-2.5 rounded-xl border border-slate-200 bg-slate-50/60">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-slate-600 font-medium">Terminal</label>
+                      {remainingToAssign > 0 && (
                         <button
                           type="button"
-                          onClick={() => setCustomerModalOpen(true)}
-                          className="text-slate-800 font-semibold truncate hover:underline cursor-pointer"
+                          onClick={() => setPaidCard(String(cardNum + remainingToAssign))}
+                          className="text-[10px] text-[#0A3EFF] font-semibold cursor-pointer"
                         >
-                          Mijoz: {selectedCustomer.name}
+                          Qoldiq
                         </button>
-                        <input
-                          type="date"
-                          value={nasiyaDueDate}
-                          onChange={(e) => setNasiyaDueDate(e.target.value)}
-                          className="px-2 py-1 border border-amber-200 rounded-lg bg-white shrink-0"
-                        />
-                      </div>
-                    )}
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={fmtDotNumber(paidCard)}
+                      onChange={(e) => setPaidCard(stripDigits(e.target.value))}
+                      placeholder="0"
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm font-mono"
+                    />
                   </div>
-                )}
-              </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label className="text-slate-600 font-medium">Klik / Payme / Onlayn</label>
+                      {remainingToAssign > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setPaidOnline(String(onlineNum + remainingToAssign))}
+                          className="text-[10px] text-[#0A3EFF] font-semibold cursor-pointer"
+                        >
+                          Qoldiq
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {ONLINE_PROVIDER_PRESETS.map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setOnlineProviderName(preset)}
+                          className={`px-2 py-0.5 rounded-md text-[11px] font-medium border cursor-pointer ${
+                            onlineProviderName === preset
+                              ? 'bg-[#0A3EFF] text-white border-[#0A3EFF]'
+                              : 'bg-white text-slate-600 border-slate-200'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={onlineProviderName}
+                        onChange={(e) => setOnlineProviderName(e.target.value)}
+                        placeholder="Nomi (Click...)"
+                        className="w-full px-2.5 py-2 bg-white border border-slate-200 rounded-lg text-xs"
+                      />
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={fmtDotNumber(paidOnline)}
+                        onChange={(e) => setPaidOnline(stripDigits(e.target.value))}
+                        placeholder="Summa"
+                        className="w-full px-2.5 py-2 bg-white border border-slate-200 rounded-lg text-sm font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label className="text-slate-600 font-medium">Bank o&apos;tkazma</label>
+                      {remainingToAssign > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setPaidTransfer(String(transferNum + remainingToAssign))}
+                          className="text-[10px] text-[#0A3EFF] font-semibold cursor-pointer"
+                        >
+                          Qoldiq
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={bankTransferName}
+                        onChange={(e) => setBankTransferName(e.target.value)}
+                        placeholder="Bank nomi..."
+                        className="w-full px-2.5 py-2 bg-white border border-slate-200 rounded-lg text-xs"
+                      />
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={fmtDotNumber(paidTransfer)}
+                        onChange={(e) => setPaidTransfer(stripDigits(e.target.value))}
+                        placeholder="Summa"
+                        className="w-full px-2.5 py-2 bg-white border border-slate-200 rounded-lg text-sm font-mono"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
-            <input
-              type="text"
-              value={payNote}
-              onChange={(e) => setPayNote(e.target.value)}
-              placeholder="Izoh (ixtiyoriy)"
-              className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm"
-            />
+            <div
+              className={`p-2.5 rounded-xl border space-y-1.5 ${
+                debtDiff > 0
+                  ? 'bg-amber-50/70 border-amber-300'
+                  : 'bg-slate-50 border-slate-200'
+              }`}
+            >
+              <label
+                className={`block text-[11px] font-semibold ${
+                  debtDiff > 0 ? 'text-amber-900' : 'text-slate-700'
+                }`}
+              >
+                {debtDiff > 0
+                  ? 'Kommentariy / Qarz tafsiloti (kim oldi, qachon olib keladi):'
+                  : 'Kommentariy / Izoh (chekda ham chiqadi):'}
+              </label>
+              <textarea
+                rows={2}
+                maxLength={220}
+                value={payNote}
+                onChange={(e) => setPayNote(e.target.value)}
+                placeholder={
+                  debtDiff > 0
+                    ? 'Masalan: Ali aka, tel +99890..., juma kuni olib keladi'
+                    : 'Mijoz ismi, telefoni, qachon olib keladi yoki qo‘shimcha izoh...'
+                }
+                className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm focus:border-[#0A3EFF] focus:outline-none resize-none"
+              />
+            </div>
 
             <button
               type="submit"

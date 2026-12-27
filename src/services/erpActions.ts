@@ -6,6 +6,7 @@ import {
   Customer,
   generateBarcode,
   Installment,
+  parseSaleNoteMeta,
   Product,
   Production,
   ProductUnit,
@@ -314,17 +315,8 @@ export async function executePosSale(input: CheckoutInput): Promise<Sale> {
     throw new Error('Savat bo‘sh.');
   }
 
-  const cleanOnlineName = onlineProviderName.trim().slice(0, 60);
-  const cleanBankName = bankTransferName.trim().slice(0, 60);
-  const providerTags: string[] = [];
-  if (paidOnline > 0 && cleanOnlineName) {
-    providerTags.push(`Onlayn: ${cleanOnlineName}`);
-  }
-  if (paidTransfer > 0 && cleanBankName) {
-    providerTags.push(`Bank: ${cleanBankName}`);
-  }
-  const combinedNote = [note.trim(), ...providerTags].filter(Boolean).join(' · ').slice(0, 300);
-
+  const cleanOnlineName = onlineProviderName.trim().slice(0, 50);
+  const cleanBankName = bankTransferName.trim().slice(0, 50);
   const paidTotal = paidCash + paidCard + paidOnline + paidTransfer;
 
   let debtAdded = 0;
@@ -361,6 +353,26 @@ export async function executePosSale(input: CheckoutInput): Promise<Sale> {
       newCustomerAdvance += extra;
     }
   }
+
+  const providerTags: string[] = [];
+  if (paidOnline > 0 && cleanOnlineName) {
+    providerTags.push(`Onlayn: ${cleanOnlineName}`);
+  }
+  if (paidTransfer > 0 && cleanBankName) {
+    providerTags.push(`Bank: ${cleanBankName}`);
+  }
+  if (debtAdded > 0 && nasiyaDueDate && /^\d{4}-\d{2}-\d{2}$/.test(nasiyaDueDate)) {
+    providerTags.push(`Muddat: ${nasiyaDueDate}`);
+  }
+  const tagsSuffix = providerTags.length > 0 ? ` · ${providerTags.join(' · ')}` : '';
+  const cleanUserNote = note.trim().replace(/\s+/g, ' ');
+  const maxUserLen = Math.max(0, 300 - tagsSuffix.length);
+  const combinedNote =
+    cleanUserNote && providerTags.length > 0
+      ? `${cleanUserNote.slice(0, maxUserLen)}${tagsSuffix}`.slice(0, 300)
+      : cleanUserNote
+      ? cleanUserNote.slice(0, 300)
+      : providerTags.join(' · ').slice(0, 300);
 
   if (customer && (customer.cashbackPercent || 0) > 0 && paidTotal > 0) {
     const earned = Math.round((paidTotal * (customer.cashbackPercent || 0)) / 100);
@@ -707,6 +719,291 @@ export async function processSaleReturn(
         totalPurchases: Math.max(0, cust.totalPurchases - sale.totalAmount),
         updatedAt: now,
       });
+    }
+  }
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `sales/${sale.id}`);
+  }
+}
+
+export interface EditSaleInput {
+  ownerId: string;
+  sale: Sale;
+  items: SaleItem[];
+  discountAmount: number;
+  paidCash: number;
+  paidCard: number;
+  paidOnline: number;
+  paidTransfer: number;
+  userComment: string;
+  dueDate: string;
+  products: Product[];
+  stockLevels: StockLevel[];
+  cashboxes: Cashbox[];
+  customers: Customer[];
+  transactions: Transaction[];
+}
+
+export async function editSaleAction(input: EditSaleInput): Promise<void> {
+  const {
+    ownerId,
+    sale,
+    items: nextItems,
+    discountAmount,
+    paidCash,
+    paidCard,
+    paidOnline,
+    paidTransfer,
+    userComment,
+    dueDate,
+    products,
+    stockLevels,
+    cashboxes,
+    customers,
+    transactions,
+  } = input;
+
+  if (sale.status === 'returned') {
+    throw new Error('Qaytarilgan savdoni tahrirlab bo‘lmaydi.');
+  }
+
+  if (nextItems.length === 0) {
+    await processSaleReturn(ownerId, sale, products, stockLevels, cashboxes, customers);
+    return;
+  }
+
+  const now = tsNow();
+  const batch = dataWriteBatch();
+
+  // 1. Validate & adjust stock levels by exact product qty delta (next - old)
+  const productIds = new Set<string>([
+    ...sale.items.map((it) => it.productId),
+    ...nextItems.map((it) => it.productId),
+  ]);
+
+  for (const productId of productIds) {
+    const oldQty = sale.items
+      .filter((it) => it.productId === productId)
+      .reduce((s, it) => s + it.qty, 0);
+    const nextQty = nextItems
+      .filter((it) => it.productId === productId)
+      .reduce((s, it) => s + it.qty, 0);
+    const qtyDelta = Number((nextQty - oldQty).toFixed(3));
+    if (Math.abs(qtyDelta) < 1e-6) continue;
+
+    const prod = products.find((p) => p.id === productId);
+    if (!prod) continue;
+
+    const levelId = `${prod.id}_${sale.warehouseId}`;
+    const existingLevel = stockLevels.find((l) => l.id === levelId);
+    const currentWhQty = existingLevel ? existingLevel.quantity : prod.stockQty;
+    const nextWhQty = Number((currentWhQty - qtyDelta).toFixed(3));
+    if (nextWhQty < -1e-6) {
+      throw new Error(
+        `Omborda "${prod.name}" yetarli emas! Maksimum qo‘shish mumkin: ${currentWhQty}`
+      );
+    }
+    const safeWhQty = Math.max(0, nextWhQty);
+    const safeTotalQty = Math.max(0, Number((prod.stockQty - qtyDelta).toFixed(3)));
+
+    batch.update('products', prod.id, {
+      stockQty: safeTotalQty,
+      updatedAt: now,
+    });
+
+    if (existingLevel) {
+      batch.update('stockLevels', levelId, {
+        quantity: safeWhQty,
+        updatedAt: now,
+      });
+    } else {
+      batch.set('stockLevels', levelId, {
+        ownerId,
+        productId: prod.id,
+        warehouseId: sale.warehouseId,
+        quantity: safeWhQty,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+
+    batch.set('stockMovements', createId('mov'), {
+      ownerId,
+      type: qtyDelta < 0 ? 'return' : 'out',
+      productId: prod.id,
+      productName: prod.name,
+      fromWarehouseId: qtyDelta > 0 ? sale.warehouseId : '',
+      toWarehouseId: qtyDelta < 0 ? sale.warehouseId : '',
+      quantity: Math.abs(qtyDelta),
+      systemQty: currentWhQty,
+      actualQty: safeWhQty,
+      unitCost: prod.costPrice,
+      note: `Savdo tahrirlandi ${sale.receiptNumber}`,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  // 2. Recompute sale totals & note while preserving original provider labels
+  const nextSubtotal = Math.round(nextItems.reduce((sum, it) => sum + it.total, 0));
+  const safeDiscount = Math.max(0, Math.min(nextSubtotal, Math.round(discountAmount)));
+  const nextTotal = Math.max(0, nextSubtotal - safeDiscount);
+  const safeCash = Math.max(0, Math.round(paidCash));
+  const safeCard = Math.max(0, Math.round(paidCard));
+  const safeOnline = Math.max(0, Math.round(paidOnline));
+  const safeTransfer = Math.max(0, Math.round(paidTransfer));
+  const nextPaidTotal = safeCash + safeCard + safeOnline + safeTransfer;
+  const nextDebt = Math.max(0, nextTotal - nextPaidTotal);
+
+  const oldMeta = parseSaleNoteMeta(sale.note);
+  const providerTags: string[] = [];
+  if (safeOnline > 0 && oldMeta.onlineLabel && oldMeta.onlineLabel !== 'Klik / Payme') {
+    providerTags.push(`Onlayn: ${oldMeta.onlineLabel.slice(0, 50)}`);
+  }
+  if (safeTransfer > 0 && oldMeta.bankLabel && oldMeta.bankLabel !== 'Bank') {
+    providerTags.push(`Bank: ${oldMeta.bankLabel.slice(0, 50)}`);
+  }
+  if (nextDebt > 0 && dueDate && /^\d{4}-\d{2}-\d{2}$/.test(dueDate)) {
+    providerTags.push(`Muddat: ${dueDate}`);
+  }
+  const tagsSuffix = providerTags.length > 0 ? ` · ${providerTags.join(' · ')}` : '';
+  const cleanComment = userComment.trim().replace(/\s+/g, ' ');
+  const maxUserLen = Math.max(0, 300 - tagsSuffix.length);
+  const nextNote =
+    cleanComment && providerTags.length > 0
+      ? `${cleanComment.slice(0, maxUserLen)}${tagsSuffix}`.slice(0, 300)
+      : cleanComment
+      ? cleanComment.slice(0, 300)
+      : providerTags.join(' · ').slice(0, 300);
+
+  batch.update('sales', sale.id, {
+    items: nextItems,
+    subtotal: nextSubtotal,
+    discountAmount: safeDiscount,
+    totalAmount: nextTotal,
+    paidCash: safeCash,
+    paidCard: safeCard,
+    paidOnline: safeOnline,
+    paidTransfer: safeTransfer,
+    paidTotal: nextPaidTotal,
+    debtAdded: nextDebt,
+    note: nextNote,
+    updatedAt: now,
+  });
+
+  // 3. Synchronize cashboxes & income transactions per payment bucket
+  const saleIncomeTxs = transactions.filter(
+    (t) => t.type === 'income' && t.referenceId === sale.id
+  );
+  const itemsDesc = `${sale.receiptNumber} · ${nextItems
+    .map((it) => `${it.name} (${it.qty})`)
+    .join(', ')}`.slice(0, 290);
+
+  const buckets: Array<{
+    type: Cashbox['type'];
+    label: string;
+    oldAmt: number;
+    nextAmt: number;
+  }> = [
+    { type: 'naqd', label: 'Naqd savdo', oldAmt: sale.paidCash, nextAmt: safeCash },
+    { type: 'terminal', label: 'Terminal savdo', oldAmt: sale.paidCard, nextAmt: safeCard },
+    {
+      type: 'online',
+      label: oldMeta.onlineLabel || 'Click / Payme',
+      oldAmt: sale.paidOnline,
+      nextAmt: safeOnline,
+    },
+    {
+      type: 'bank',
+      label: oldMeta.bankLabel || 'Bank o‘tkazma',
+      oldAmt: sale.paidTransfer,
+      nextAmt: safeTransfer,
+    },
+  ];
+
+  const cbDeltaMap = new Map<string, { cb: Cashbox; delta: number }>();
+  const addCbDelta = (cb: Cashbox | undefined, delta: number) => {
+    if (!cb || delta === 0) return;
+    const prev = cbDeltaMap.get(cb.id);
+    if (prev) prev.delta += delta;
+    else cbDeltaMap.set(cb.id, { cb, delta });
+  };
+
+  for (const b of buckets) {
+    const matchingTxs = saleIncomeTxs.filter((tx) => {
+      const txCb = cashboxes.find((c) => c.id === tx.cashboxId);
+      return txCb?.type === b.type;
+    });
+    const primaryTx = matchingTxs[0];
+    const targetCb =
+      (primaryTx && cashboxes.find((c) => c.id === primaryTx.cashboxId)) ||
+      cashboxes.find((c) => c.type === b.type && c.currency === 'UZS') ||
+      cashboxes.find((c) => c.type === 'naqd' && c.currency === 'UZS') ||
+      cashboxes[0];
+
+    const amtDelta = b.nextAmt - b.oldAmt;
+    if (amtDelta !== 0) {
+      addCbDelta(targetCb, amtDelta);
+    }
+
+    if (b.nextAmt > 0) {
+      if (primaryTx) {
+        if (primaryTx.amount !== b.nextAmt || primaryTx.description !== itemsDesc) {
+          batch.update('transactions', primaryTx.id, {
+            amount: b.nextAmt,
+            description: itemsDesc,
+            updatedAt: now,
+          });
+        }
+        for (const dupTx of matchingTxs.slice(1)) {
+          batch.delete('transactions', dupTx.id);
+        }
+      } else if (targetCb) {
+        batch.set('transactions', createId('tx'), {
+          ownerId,
+          type: 'income',
+          category: b.label,
+          amount: b.nextAmt,
+          cashboxId: targetCb.id,
+          cashboxName: targetCb.name,
+          toCashboxId: '',
+          toCashboxName: '',
+          referenceId: sale.id,
+          description: itemsDesc,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+    } else {
+      for (const oldTx of matchingTxs) {
+        batch.delete('transactions', oldTx.id);
+      }
+    }
+  }
+
+  for (const [cbId, entry] of cbDeltaMap.entries()) {
+    batch.update('cashboxes', cbId, {
+      balance: entry.cb.balance + entry.delta,
+      updatedAt: now,
+    });
+  }
+
+  // 4. Synchronize customer debt & totalPurchases by exact delta
+  if (sale.customerId) {
+    const cust = customers.find((c) => c.id === sale.customerId);
+    if (cust) {
+      const debtDelta = nextDebt - sale.debtAdded;
+      const totalDelta = nextTotal - sale.totalAmount;
+      if (debtDelta !== 0 || totalDelta !== 0) {
+        batch.update('customers', cust.id, {
+          debtBalance: Math.max(0, cust.debtBalance + debtDelta),
+          totalPurchases: Math.max(0, cust.totalPurchases + totalDelta),
+          updatedAt: now,
+        });
+      }
     }
   }
 

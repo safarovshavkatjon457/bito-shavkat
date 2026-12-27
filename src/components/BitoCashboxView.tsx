@@ -19,6 +19,7 @@ import {
 import { dataSetDoc, dataUpdateDoc, tsNow } from '../services/dataClient';
 import {
   deleteTransactionAction,
+  editSaleAction,
   processSaleReturn,
   recordFinanceTransaction,
   setCashboxBalanceAction,
@@ -30,8 +31,10 @@ import {
   Customer,
   formatCurrency,
   formatUZS,
+  parseSaleNoteMeta,
   Product,
   Sale,
+  SaleItem,
   StockLevel,
   toDateObj,
   Transaction,
@@ -100,6 +103,29 @@ function getCashboxTypeLabel(cb?: Cashbox, tx?: Transaction): string {
   if (cb.type === 'online') return 'Click / Payme';
   if (cb.type === 'bank') return 'Bank';
   return 'Naqd';
+}
+
+function fmtDotNum(raw: string | number): string {
+  const digits = String(raw ?? '').replace(/[^0-9]/g, '');
+  if (!digits) return '';
+  return digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}
+
+function stripNumDigits(raw: string): string {
+  return raw.replace(/[^0-9]/g, '');
+}
+
+function unitShortLabel(unit: Product['unit']): string {
+  if (unit === 'm3') return 'm³';
+  if (unit === 'm2') return 'm²';
+  if (unit === 'metr') return 'm';
+  if (unit === 'komplekt') return 'komp';
+  return 'dona';
+}
+
+function parseDueIsoFromNote(note?: string): string {
+  const m = (note || '').match(/Muddat:\s*(\d{4}-\d{2}-\d{2})/i);
+  return m ? m[1] : new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
 }
 
 function getSaleItemsTitle(sale?: Sale, fallback?: string): string {
@@ -266,6 +292,20 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
   // Receipt Preview Modal
   const [selectedSale, setSelectedSale] = useState<Sale | null>(null);
   const [returnBusy, setReturnBusy] = useState(false);
+
+  // Edit Sale Modal (directly from Kirimlar & Kassa tarixi)
+  const [editingSale, setEditingSale] = useState<Sale | null>(null);
+  const [editItems, setEditItems] = useState<SaleItem[]>([]);
+  const [editQtyDrafts, setEditQtyDrafts] = useState<Record<number, string>>({});
+  const [editDiscount, setEditDiscount] = useState('');
+  const [editCash, setEditCash] = useState('');
+  const [editCard, setEditCard] = useState('');
+  const [editOnline, setEditOnline] = useState('');
+  const [editTransfer, setEditTransfer] = useState('');
+  const [editComment, setEditComment] = useState('');
+  const [editDueDate, setEditDueDate] = useState('');
+  const [editOtherPayOpen, setEditOtherPayOpen] = useState(false);
+  const [editBusy, setEditBusy] = useState(false);
 
   const todayKey = getDateKey(new Date());
 
@@ -937,11 +977,112 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
     try {
       await processSaleReturn(ownerId, sale, products, stockLevels, cashboxes, customers);
       setSelectedSale(null);
+      setEditingSale(null);
       showSuccess(`Chek № ${sale.receiptNumber} qaytarildi`);
     } catch (err) {
       showError(err, 'Qaytarishda xatolik');
     } finally {
       setReturnBusy(false);
+    }
+  };
+
+  const openEditSaleModal = (sale: Sale) => {
+    if (sale.status === 'returned') return;
+    const meta = parseSaleNoteMeta(sale.note);
+    setEditingSale(sale);
+    setEditItems(sale.items.map((it) => ({ ...it })));
+    setEditQtyDrafts({});
+    setEditDiscount(sale.discountAmount > 0 ? String(Math.round(sale.discountAmount)) : '');
+    setEditCash(sale.paidCash > 0 ? String(Math.round(sale.paidCash)) : '');
+    setEditCard(sale.paidCard > 0 ? String(Math.round(sale.paidCard)) : '');
+    setEditOnline(sale.paidOnline > 0 ? String(Math.round(sale.paidOnline)) : '');
+    setEditTransfer(sale.paidTransfer > 0 ? String(Math.round(sale.paidTransfer)) : '');
+    setEditComment(meta.comment);
+    setEditDueDate(parseDueIsoFromNote(sale.note));
+    setEditOtherPayOpen(sale.paidCard > 0 || sale.paidOnline > 0 || sale.paidTransfer > 0);
+  };
+
+  const editSubtotal = useMemo(
+    () => Math.round(editItems.reduce((s, it) => s + it.total, 0)),
+    [editItems]
+  );
+  const editDiscountNum = Math.min(editSubtotal, Number(editDiscount) || 0);
+  const editGrandTotal = Math.max(0, editSubtotal - editDiscountNum);
+  const editCashNum = Number(editCash) || 0;
+  const editCardNum = Number(editCard) || 0;
+  const editOnlineNum = Number(editOnline) || 0;
+  const editTransferNum = Number(editTransfer) || 0;
+  const editPaidSum = editCashNum + editCardNum + editOnlineNum + editTransferNum;
+  const editDebtDiff = Math.max(0, editGrandTotal - editPaidSum);
+
+  const handleEditDebtChange = (rawValue: string) => {
+    const rawDebt = Math.max(0, Math.min(editGrandTotal, Number(stripNumDigits(rawValue)) || 0));
+    const targetPaid = Math.max(0, editGrandTotal - rawDebt);
+    let nextCash = editCashNum;
+    let nextOnline = editOnlineNum;
+    let nextCard = editCardNum;
+    let nextTransfer = editTransferNum;
+    const currentPaid = nextCash + nextOnline + nextCard + nextTransfer;
+
+    if (currentPaid > targetPaid) {
+      let toReduce = currentPaid - targetPaid;
+      const takeCash = Math.min(nextCash, toReduce);
+      nextCash -= takeCash;
+      toReduce -= takeCash;
+
+      const takeOnline = Math.min(nextOnline, toReduce);
+      nextOnline -= takeOnline;
+      toReduce -= takeOnline;
+
+      const takeCard = Math.min(nextCard, toReduce);
+      nextCard -= takeCard;
+      toReduce -= takeCard;
+
+      const takeTransfer = Math.min(nextTransfer, toReduce);
+      nextTransfer -= takeTransfer;
+    } else if (currentPaid < targetPaid) {
+      nextCash += targetPaid - currentPaid;
+    }
+
+    setEditCash(nextCash > 0 ? String(nextCash) : '');
+    setEditOnline(nextOnline > 0 ? String(nextOnline) : '');
+    setEditCard(nextCard > 0 ? String(nextCard) : '');
+    setEditTransfer(nextTransfer > 0 ? String(nextTransfer) : '');
+  };
+
+  const handleSaveEditedSale = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingSale) return;
+    const cleanedItems = editItems.filter((it) => it.qty > 0);
+    setEditBusy(true);
+    try {
+      await editSaleAction({
+        ownerId,
+        sale: editingSale,
+        items: cleanedItems,
+        discountAmount: editDiscountNum,
+        paidCash: editCashNum,
+        paidCard: editCardNum,
+        paidOnline: editOnlineNum,
+        paidTransfer: editTransferNum,
+        userComment: editComment,
+        dueDate: editDueDate,
+        products,
+        stockLevels,
+        cashboxes,
+        customers,
+        transactions,
+      });
+      showSuccess(
+        cleanedItems.length === 0
+          ? `Chek № ${editingSale.receiptNumber} to‘liq qaytarildi`
+          : `Chek № ${editingSale.receiptNumber} yangilandi`
+      );
+      setEditingSale(null);
+    } catch (err) {
+      showError(err, 'Savdoni yangilashda xatolik');
+    } finally {
+      setEditBusy(false);
     }
   };
 
@@ -1262,36 +1403,115 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
                   ? 'text-amber-700'
                   : 'text-emerald-700';
 
+                const meta = parseSaleNoteMeta(sale?.note);
+                const extraNote = [
+                  meta.comment,
+                  sale && sale.debtAdded > 0 && meta.dueDateLabel
+                    ? `Muddat: ${meta.dueDateLabel}`
+                    : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
+
                 return (
-                  <button
+                  <div
                     key={entry.key}
-                    type="button"
-                    onClick={() => sale && setSelectedSale(sale)}
-                    className={`w-full px-3 py-2.5 flex items-center justify-between gap-2.5 text-left border-l-[3px] ${accent} ${
-                      sale ? 'hover:bg-slate-50 cursor-pointer' : 'cursor-default'
-                    }`}
+                    className={`border-l-[3px] ${accent} ${isReturned ? 'bg-slate-50/70' : 'bg-white'}`}
                   >
-                    <div className="min-w-0 flex-1">
-                      <p className="text-[13.5px] font-semibold text-slate-900 truncate">
-                        {title}
-                      </p>
-                      <p className="text-[11px] text-slate-500 truncate mt-0.5">
-                        {methodLabel}
-                        {customerPart} · {getTimeStr(entry.createdAt)}
-                        {sale && sale.discountAmount > 0 && !isReturned
-                          ? ` · -${new Intl.NumberFormat('en-US').format(Math.round(sale.discountAmount))}`
-                          : ''}
-                        {isReturned ? ' · Qaytarilgan' : ''}
-                      </p>
+                    {/* Sale header row */}
+                    <div className="px-3 py-2 flex items-center justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[12px] text-slate-600 truncate">
+                          <span className="font-bold text-slate-900">№ {receiptCode}</span> ·{' '}
+                          <span className="font-medium">{methodLabel}</span>
+                          {customerPart} · {getTimeStr(entry.createdAt)}
+                          {isReturned ? (
+                            <span className="ml-1.5 text-rose-600 font-semibold">Qaytarilgan</span>
+                          ) : null}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className={`text-[13px] font-mono font-bold ${amtColor}`}>
+                          {isPureDebt ? '' : '+'}
+                          {formattedNum}
+                        </span>
+                        {sale && !isReturned && (
+                          <button
+                            type="button"
+                            onClick={() => openEditSaleModal(sale)}
+                            title="Savdoni tahrirlash / tovarni o'zgartirish"
+                            className="p-1.5 rounded-lg text-slate-500 hover:text-[#0A3EFF] hover:bg-blue-50 cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {sale && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedSale(sale)}
+                            title="Chekni ko'rish va chop etish"
+                            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <span className={`text-[13px] font-mono font-bold ${amtColor}`}>
-                        {isPureDebt ? '' : '+'}
-                        {formattedNum}
-                      </span>
-                      {sale && <Printer className="w-3.5 h-3.5 text-slate-300" />}
-                    </div>
-                  </button>
+
+                    {/* Every sold item listed separately right outside the receipt */}
+                    {sale && sale.items && sale.items.length > 0 && (
+                      <div className="border-t border-slate-100 divide-y divide-slate-50">
+                        {sale.items.map((it, idx) => (
+                          <button
+                            key={`${sale.id}_${it.productId}_${idx}`}
+                            type="button"
+                            onClick={() =>
+                              !isReturned ? openEditSaleModal(sale) : setSelectedSale(sale)
+                            }
+                            className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left hover:bg-slate-50 cursor-pointer"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <span
+                                className={`text-[13px] font-medium ${
+                                  isReturned ? 'text-slate-400 line-through' : 'text-slate-900'
+                                }`}
+                              >
+                                {idx + 1}. {it.name}
+                              </span>
+                              <span className="ml-2 text-[11px] font-mono text-slate-500">
+                                {it.qty} {unitShortLabel(it.unit)} × {fmtDotNum(it.unitPrice)}
+                              </span>
+                            </div>
+                            <span
+                              className={`text-[12px] font-mono font-semibold shrink-0 ${
+                                isReturned ? 'text-slate-400 line-through' : 'text-slate-800'
+                              }`}
+                            >
+                              {fmtDotNum(Math.round(it.total))}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Optional discount or comment row */}
+                    {((sale && sale.discountAmount > 0 && !isReturned) || extraNote) && (
+                      <div className="px-3 py-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px]">
+                        {extraNote ? (
+                          <span className="text-amber-700 font-medium break-words">
+                            {extraNote}
+                          </span>
+                        ) : (
+                          <span />
+                        )}
+                        {sale && sale.discountAmount > 0 && !isReturned && (
+                          <span className="text-emerald-700 font-mono font-semibold shrink-0">
+                            Chegirma: -{fmtDotNum(Math.round(sale.discountAmount))}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 );
               }
 
@@ -1811,36 +2031,125 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
                             ? 'text-amber-700'
                             : 'text-emerald-700';
 
+                          const meta = parseSaleNoteMeta(sale?.note);
+                          const extraNote = [
+                            meta.comment,
+                            sale && sale.debtAdded > 0 && meta.dueDateLabel
+                              ? `Muddat: ${meta.dueDateLabel}`
+                              : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ');
+
                           return (
-                            <button
+                            <div
                               key={entry.key}
-                              type="button"
-                              onClick={() => sale && setSelectedSale(sale)}
-                              className={`w-full px-3 py-2.5 flex items-center justify-between gap-2.5 text-left border-l-[3px] ${accent} ${
-                                sale ? 'hover:bg-slate-50 cursor-pointer' : 'cursor-default'
+                              className={`border-l-[3px] ${accent} ${
+                                isReturned ? 'bg-slate-50/70' : 'bg-white'
                               }`}
                             >
-                              <div className="min-w-0 flex-1">
-                                <p className="text-[13.5px] font-semibold text-slate-900 truncate">
-                                  {title}
-                                </p>
-                                <p className="text-[11px] text-slate-500 truncate mt-0.5">
-                                  № {receiptCode} · {methodLabel}
-                                  {customerPart} · {getTimeStr(entry.createdAt)}
-                                  {sale && sale.discountAmount > 0 && !isReturned
-                                    ? ` · -${new Intl.NumberFormat('en-US').format(Math.round(sale.discountAmount))}`
-                                    : ''}
-                                  {isReturned ? ' · Qaytarilgan' : ''}
-                                </p>
+                              <div className="px-3 py-2 flex items-center justify-between gap-2">
+                                <div className="min-w-0 flex-1">
+                                  <p className="text-[12px] text-slate-600 truncate">
+                                    <span className="font-bold text-slate-900">
+                                      № {receiptCode}
+                                    </span>{' '}
+                                    · <span className="font-medium">{methodLabel}</span>
+                                    {customerPart} · {getTimeStr(entry.createdAt)}
+                                    {isReturned ? (
+                                      <span className="ml-1.5 text-rose-600 font-semibold">
+                                        Qaytarilgan
+                                      </span>
+                                    ) : null}
+                                  </p>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <span className={`text-[13px] font-mono font-bold ${amtColor}`}>
+                                    {isPureDebt ? '' : '+'}
+                                    {formattedNum}
+                                  </span>
+                                  {sale && !isReturned && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditSaleModal(sale)}
+                                      title="Savdoni tahrirlash / tovarni o'zgartirish"
+                                      className="p-1.5 rounded-lg text-slate-500 hover:text-[#0A3EFF] hover:bg-blue-50 cursor-pointer"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                  {sale && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setSelectedSale(sale)}
+                                      title="Chekni ko'rish va chop etish"
+                                      className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
+                                    >
+                                      <Printer className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
                               </div>
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                <span className={`text-[13px] font-mono font-bold ${amtColor}`}>
-                                  {isPureDebt ? '' : '+'}
-                                  {formattedNum}
-                                </span>
-                                {sale && <Printer className="w-3.5 h-3.5 text-slate-300" />}
-                              </div>
-                            </button>
+
+                              {sale && sale.items && sale.items.length > 0 && (
+                                <div className="border-t border-slate-100 divide-y divide-slate-50">
+                                  {sale.items.map((it, idx) => (
+                                    <button
+                                      key={`${sale.id}_${it.productId}_${idx}`}
+                                      type="button"
+                                      onClick={() =>
+                                        !isReturned
+                                          ? openEditSaleModal(sale)
+                                          : setSelectedSale(sale)
+                                      }
+                                      className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left hover:bg-slate-50 cursor-pointer"
+                                    >
+                                      <div className="min-w-0 flex-1">
+                                        <span
+                                          className={`text-[13px] font-medium ${
+                                            isReturned
+                                              ? 'text-slate-400 line-through'
+                                              : 'text-slate-900'
+                                          }`}
+                                        >
+                                          {idx + 1}. {it.name}
+                                        </span>
+                                        <span className="ml-2 text-[11px] font-mono text-slate-500">
+                                          {it.qty} {unitShortLabel(it.unit)} ×{' '}
+                                          {fmtDotNum(it.unitPrice)}
+                                        </span>
+                                      </div>
+                                      <span
+                                        className={`text-[12px] font-mono font-semibold shrink-0 ${
+                                          isReturned
+                                            ? 'text-slate-400 line-through'
+                                            : 'text-slate-800'
+                                        }`}
+                                      >
+                                        {fmtDotNum(Math.round(it.total))}
+                                      </span>
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+
+                              {((sale && sale.discountAmount > 0 && !isReturned) || extraNote) && (
+                                <div className="px-3 py-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px]">
+                                  {extraNote ? (
+                                    <span className="text-amber-700 font-medium break-words">
+                                      {extraNote}
+                                    </span>
+                                  ) : (
+                                    <span />
+                                  )}
+                                  {sale && sale.discountAmount > 0 && !isReturned && (
+                                    <span className="text-emerald-700 font-mono font-semibold shrink-0">
+                                      Chegirma: -{fmtDotNum(Math.round(sale.discountAmount))}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                            </div>
                           );
                         }
 
@@ -2156,6 +2465,317 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
               className="w-full py-2.5 bg-[#0A3EFF] text-white text-sm font-semibold rounded-xl cursor-pointer"
             >
               Saqlash
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Simple Edit Sale Modal (modify qty/price/remove item/payment/comment or return) */}
+      {editingSale && (
+        <div className="fixed inset-0 z-[65] flex items-center justify-center bg-slate-900/60 p-3 no-print">
+          <form
+            onSubmit={handleSaveEditedSale}
+            className="bg-white rounded-2xl max-w-md w-full p-4 space-y-3 border border-slate-200 max-h-[92vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Savdoni tahrirlash
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  № {editingSale.receiptNumber} ·{' '}
+                  {editingSale.customerName !== 'Umumiy xaridor'
+                    ? editingSale.customerName
+                    : 'Umumiy xaridor'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingSale(null)}
+                className="p-1.5 text-slate-400 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {editItems.length === 0 ? (
+              <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 text-center space-y-1">
+                <p className="font-bold">Barcha tovarlar olib tashlandi.</p>
+                <p>
+                  &ldquo;Saqlash&rdquo;ni bossangiz, butun savdo qaytariladi va tovarlar omborga
+                  qaytadi.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {editItems.map((it, idx) => (
+                  <div
+                    key={`${it.productId}_${idx}`}
+                    className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-bold text-slate-900 truncate">
+                        {idx + 1}. {it.name}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = editItems.filter((_, i) => i !== idx);
+                          setEditItems(next);
+                          setEditQtyDrafts({});
+                          const nextSub = Math.round(next.reduce((s, r) => s + r.total, 0));
+                          const nextG = Math.max(0, nextSub - Math.min(nextSub, Number(editDiscount) || 0));
+                          if (editCardNum === 0 && editOnlineNum === 0 && editTransferNum === 0 && editDebtDiff === 0) {
+                            setEditCash(nextG > 0 ? String(nextG) : '');
+                          }
+                        }}
+                        title="Bu tovarni savdodan olib tashlash"
+                        className="p-1 text-rose-500 hover:bg-rose-50 rounded-md cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 text-xs">
+                      <label className="space-y-0.5">
+                        <span className="text-[10.5px] text-slate-500">
+                          Miqdor ({unitShortLabel(it.unit)})
+                        </span>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={
+                            editQtyDrafts[idx] !== undefined ? editQtyDrafts[idx] : String(it.qty)
+                          }
+                          onChange={(e) => {
+                            const raw = e.target.value.replace(',', '.').replace(/[^0-9.]/g, '');
+                            const dotIdx = raw.indexOf('.');
+                            const cleaned =
+                              dotIdx >= 0
+                                ? raw.slice(0, dotIdx + 1) + raw.slice(dotIdx + 1).replace(/\./g, '')
+                                : raw;
+                            setEditQtyDrafts((prev) => ({ ...prev, [idx]: cleaned }));
+                            if (cleaned === '' || cleaned === '.' || cleaned.endsWith('.')) return;
+                            const parsed = Math.max(0, Number(cleaned) || 0);
+                            const next = editItems.map((row, i) =>
+                              i === idx
+                                ? {
+                                    ...row,
+                                    qty: parsed,
+                                    total: Math.round(parsed * row.unitPrice),
+                                  }
+                                : row
+                            );
+                            setEditItems(next);
+                          }}
+                          onBlur={() => {
+                            setEditQtyDrafts((prev) => {
+                              const copy = { ...prev };
+                              delete copy[idx];
+                              return copy;
+                            });
+                          }}
+                          className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono font-bold text-slate-900"
+                        />
+                      </label>
+                      <label className="space-y-0.5">
+                        <span className="text-[10.5px] text-slate-500">Narx (so&apos;m)</span>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={fmtDotNum(it.unitPrice)}
+                          onChange={(e) => {
+                            const price = Number(stripNumDigits(e.target.value)) || 0;
+                            const next = editItems.map((row, i) =>
+                              i === idx
+                                ? {
+                                    ...row,
+                                    unitPrice: price,
+                                    total: Math.round(row.qty * price),
+                                  }
+                                : row
+                            );
+                            setEditItems(next);
+                          }}
+                          className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg font-mono font-bold text-right text-slate-900"
+                        />
+                      </label>
+                    </div>
+                    <div className="flex justify-between text-[11px] text-slate-600">
+                      <span>Jami:</span>
+                      <span className="font-mono font-bold text-slate-900">
+                        {formatUZS(Math.round(it.total))}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {editItems.length > 0 && (
+              <>
+                <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-slate-700">Chegirma (so&apos;m)</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={fmtDotNum(editDiscount)}
+                    onChange={(e) => setEditDiscount(stripNumDigits(e.target.value))}
+                    placeholder="0"
+                    className="w-32 px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-right font-mono font-bold"
+                  />
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-blue-50 flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-700">Yangi jami:</span>
+                  <span className="text-base font-mono font-bold text-[#0A3EFF]">
+                    {formatUZS(editGrandTotal)}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div className="p-2 rounded-xl border border-emerald-200 bg-emerald-50/50 space-y-1">
+                    <div className="flex justify-between items-center">
+                      <span className="font-bold text-emerald-900">Naqd</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditCash(String(editGrandTotal));
+                          setEditCard('');
+                          setEditOnline('');
+                          setEditTransfer('');
+                        }}
+                        className="text-[10px] underline text-emerald-700 cursor-pointer"
+                      >
+                        Hammasi
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={fmtDotNum(editCash)}
+                      onChange={(e) => setEditCash(stripNumDigits(e.target.value))}
+                      placeholder="0"
+                      className="w-full px-2 py-1.5 bg-white border border-emerald-300 rounded-lg font-mono font-bold text-emerald-800"
+                    />
+                  </div>
+
+                  <div className="p-2 rounded-xl border border-amber-300 bg-amber-50/70 space-y-1">
+                    <div className="flex justify-between items-center">
+                      <span className="font-bold text-amber-900">Qarz</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditCash('');
+                          setEditCard('');
+                          setEditOnline('');
+                          setEditTransfer('');
+                        }}
+                        className="text-[10px] underline text-amber-800 cursor-pointer"
+                      >
+                        Hammasi
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={editDebtDiff > 0 ? fmtDotNum(editDebtDiff) : ''}
+                      onChange={(e) => handleEditDebtChange(e.target.value)}
+                      placeholder="0"
+                      className="w-full px-2 py-1.5 bg-white border border-amber-300 rounded-lg font-mono font-bold text-amber-800"
+                    />
+                  </div>
+                </div>
+
+                {editDebtDiff > 0 && (
+                  <label className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 font-semibold">
+                    <span>Qachon beradi:</span>
+                    <input
+                      type="date"
+                      value={editDueDate}
+                      onChange={(e) => setEditDueDate(e.target.value)}
+                      className="px-2 py-1 bg-white border border-amber-200 rounded-lg text-[11px] font-normal text-slate-800"
+                    />
+                  </label>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setEditOtherPayOpen((v) => !v)}
+                  className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between text-xs font-semibold text-slate-700 cursor-pointer"
+                >
+                  <span>Boshqa to&apos;lov (Terminal / Click / Bank)</span>
+                  <span className="text-[#0A3EFF]">{editOtherPayOpen ? 'Yopish' : 'Ochish'}</span>
+                </button>
+
+                {editOtherPayOpen && (
+                  <div className="grid grid-cols-3 gap-2 text-[11px]">
+                    <label className="space-y-0.5">
+                      <span className="text-slate-600">Terminal</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={fmtDotNum(editCard)}
+                        onChange={(e) => setEditCard(stripNumDigits(e.target.value))}
+                        placeholder="0"
+                        className="w-full px-2 py-1.5 border border-slate-200 rounded-lg font-mono"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <span className="text-slate-600">Click / Onlayn</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={fmtDotNum(editOnline)}
+                        onChange={(e) => setEditOnline(stripNumDigits(e.target.value))}
+                        placeholder="0"
+                        className="w-full px-2 py-1.5 border border-slate-200 rounded-lg font-mono"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <span className="text-slate-600">Bank</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={fmtDotNum(editTransfer)}
+                        onChange={(e) => setEditTransfer(stripNumDigits(e.target.value))}
+                        placeholder="0"
+                        className="w-full px-2 py-1.5 border border-slate-200 rounded-lg font-mono"
+                      />
+                    </label>
+                  </div>
+                )}
+
+                <textarea
+                  rows={2}
+                  maxLength={220}
+                  value={editComment}
+                  onChange={(e) => setEditComment(e.target.value)}
+                  placeholder="Kommentariy / Izoh..."
+                  className="w-full px-3 py-2 border border-slate-200 rounded-xl text-xs focus:border-[#0A3EFF] focus:outline-none resize-none"
+                />
+              </>
+            )}
+
+            <button
+              type="submit"
+              disabled={editBusy || returnBusy}
+              className="w-full py-2.5 bg-[#0A3EFF] hover:bg-[#0832D6] disabled:opacity-60 text-white text-sm font-bold rounded-xl cursor-pointer"
+            >
+              {editBusy
+                ? 'Saqlanmoqda...'
+                : editItems.length === 0
+                ? 'Savdoni to‘liq qaytarish'
+                : 'O‘zgarishlarni saqlash'}
+            </button>
+
+            <button
+              type="button"
+              disabled={editBusy || returnBusy}
+              onClick={() => handleReturnSaleFromCashbox(editingSale)}
+              className="w-full py-2 border border-amber-300 text-amber-800 hover:bg-amber-50 text-xs font-semibold rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{returnBusy ? 'Qaytarilmoqda...' : 'Butun savdoni bekor qilish (Qaytarish)'}</span>
             </button>
           </form>
         </div>

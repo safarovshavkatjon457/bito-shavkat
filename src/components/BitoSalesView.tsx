@@ -13,6 +13,7 @@ import { processSaleReturn } from '../services/erpActions';
 import {
   Cashbox,
   Customer,
+  parseSaleNoteMeta,
   Product,
   Sale,
   StockLevel,
@@ -347,6 +348,24 @@ export const BitoSalesView: React.FC<BitoSalesViewProps> = ({
                           <p className="text-[13px] text-slate-400 mt-0.5">
                             {getTimeStr(toDateObj(sale.createdAt))}
                           </p>
+                          {(() => {
+                            const meta = parseSaleNoteMeta(sale.note);
+                            if (!meta.comment && !(sale.debtAdded > 0 && meta.dueDateLabel)) {
+                              return null;
+                            }
+                            return (
+                              <p className="text-[11.5px] text-amber-700 mt-0.5 truncate max-w-[210px]">
+                                {[
+                                  meta.comment,
+                                  sale.debtAdded > 0 && meta.dueDateLabel
+                                    ? `Muddat: ${meta.dueDateLabel}`
+                                    : '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </p>
+                            );
+                          })()}
                         </div>
 
                         <div className="text-right shrink-0 flex flex-col justify-between self-stretch">

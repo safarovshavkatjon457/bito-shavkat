@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ListOrdered, Printer, RotateCcw, Trash2 } from 'lucide-react';
-import { formatDateTime, formatQty, formatUZS, Sale } from '../types';
+import { formatDateTime, formatQty, formatUZS, parseSaleNoteMeta, Sale } from '../types';
 
 interface BitoReceiptModalProps {
   sale: Sale;
@@ -42,15 +42,10 @@ export const BitoReceiptModal: React.FC<BitoReceiptModalProps> = ({
   });
   const totalQty = Number(sale.items.reduce((s, it) => s + it.qty, 0).toFixed(2));
 
-  const onlineLabel = React.useMemo(() => {
-    const m = (sale.note || '').match(/Onlayn:\s*([^·]+)/i);
-    return m ? m[1].trim() : 'Klik / Payme';
-  }, [sale.note]);
-
-  const bankLabel = React.useMemo(() => {
-    const m = (sale.note || '').match(/Bank:\s*([^·]+)/i);
-    return m ? m[1].trim() : 'Bank';
-  }, [sale.note]);
+  const { comment, onlineLabel, bankLabel, dueDateLabel } = React.useMemo(
+    () => parseSaleNoteMeta(sale.note),
+    [sale.note]
+  );
 
   const handlePrint = () => {
     document.body.classList.add('printing-receipt');
@@ -172,11 +167,26 @@ export const BitoReceiptModal: React.FC<BitoReceiptModalProps> = ({
             )}
             {sale.debtAdded > 0 && (
               <div className="flex justify-between font-bold text-slate-900">
-                <span>Nasiya:</span>
+                <span>Qarz (Nasiya):</span>
                 <span>{formatUZS(sale.debtAdded)}</span>
               </div>
             )}
+            {sale.debtAdded > 0 && dueDateLabel && (
+              <div className="flex justify-between text-slate-700 font-semibold">
+                <span>Qarz muddati:</span>
+                <span>{dueDateLabel}</span>
+              </div>
+            )}
           </div>
+
+          {comment && (
+            <div className="border-b border-dashed border-slate-400 pb-2 text-[11px] text-slate-800">
+              <p className="font-bold uppercase text-[10px] text-slate-500">Kommentariy / Izoh:</p>
+              <p className="whitespace-pre-wrap break-words leading-snug mt-0.5 font-medium">
+                {comment}
+              </p>
+            </div>
+          )}
 
           <p className="text-center text-[11px] text-slate-600 pt-0.5">{receiptFooter}</p>
         </div>

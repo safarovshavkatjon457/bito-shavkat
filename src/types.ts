@@ -404,3 +404,55 @@ export function generateBarcode(): string {
   const base = Math.floor(100000000000 + Math.random() * 899999999999);
   return String(base);
 }
+
+export function parseSaleNoteMeta(note?: string): {
+  comment: string;
+  onlineLabel: string;
+  bankLabel: string;
+  dueDateLabel: string;
+} {
+  const raw = (note || '').trim();
+  if (!raw) {
+    return {
+      comment: '',
+      onlineLabel: 'Klik / Payme',
+      bankLabel: 'Bank',
+      dueDateLabel: '',
+    };
+  }
+  const parts = raw
+    .split('·')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  let onlineLabel = 'Klik / Payme';
+  let bankLabel = 'Bank';
+  let dueDateLabel = '';
+  const commentParts: string[] = [];
+
+  for (const part of parts) {
+    const onlineMatch = part.match(/^Onlayn:\s*(.+)$/i);
+    if (onlineMatch) {
+      onlineLabel = onlineMatch[1].trim() || onlineLabel;
+      continue;
+    }
+    const bankMatch = part.match(/^Bank:\s*(.+)$/i);
+    if (bankMatch) {
+      bankLabel = bankMatch[1].trim() || bankLabel;
+      continue;
+    }
+    const dueMatch = part.match(/^Muddat:\s*(\d{4}-\d{2}-\d{2})$/i);
+    if (dueMatch) {
+      const [y, m, d] = dueMatch[1].split('-');
+      dueDateLabel = `${d}.${m}.${y}`;
+      continue;
+    }
+    commentParts.push(part);
+  }
+
+  return {
+    comment: commentParts.join(' · '),
+    onlineLabel,
+    bankLabel,
+    dueDateLabel,
+  };
+}
