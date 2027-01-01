@@ -128,6 +128,16 @@ function parseDueIsoFromNote(note?: string): string {
   return m ? m[1] : new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
 }
 
+function calcSaleTotalLowered(sale: Sale, products: Product[]): number {
+  const itemsActualTotal = sale.items.reduce((s, it) => s + it.total, 0);
+  const generalDiscount = Math.max(0, Math.round(itemsActualTotal - sale.totalAmount));
+  const itemDrops = sale.items.reduce((s, it) => {
+    const origPrice = products.find((p) => p.id === it.productId)?.salePrice ?? it.unitPrice;
+    return s + (origPrice > it.unitPrice ? Math.round((origPrice - it.unitPrice) * it.qty) : 0);
+  }, 0);
+  return itemDrops + generalDiscount;
+}
+
 function getSaleItemsTitle(sale?: Sale, fallback?: string): string {
   if (sale && sale.items && sale.items.length > 0) {
     return sale.items.map((it) => `${it.name} (${it.qty})`).join(', ');
@@ -1461,56 +1471,74 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
                     {/* Every sold item listed separately right outside the receipt */}
                     {sale && sale.items && sale.items.length > 0 && (
                       <div className="border-t border-slate-100 divide-y divide-slate-50">
-                        {sale.items.map((it, idx) => (
-                          <button
-                            key={`${sale.id}_${it.productId}_${idx}`}
-                            type="button"
-                            onClick={() =>
-                              !isReturned ? openEditSaleModal(sale) : setSelectedSale(sale)
-                            }
-                            className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left hover:bg-slate-50 cursor-pointer"
-                          >
-                            <div className="min-w-0 flex-1">
+                        {sale.items.map((it, idx) => {
+                          const origPrice =
+                            products.find((p) => p.id === it.productId)?.salePrice ?? it.unitPrice;
+                          const itemDrop =
+                            !isReturned && origPrice > it.unitPrice
+                              ? Math.round((origPrice - it.unitPrice) * it.qty)
+                              : 0;
+                          return (
+                            <button
+                              key={`${sale.id}_${it.productId}_${idx}`}
+                              type="button"
+                              onClick={() =>
+                                !isReturned ? openEditSaleModal(sale) : setSelectedSale(sale)
+                              }
+                              className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left hover:bg-slate-50 cursor-pointer"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <span
+                                  className={`text-[13px] font-medium ${
+                                    isReturned ? 'text-slate-400 line-through' : 'text-slate-900'
+                                  }`}
+                                >
+                                  {idx + 1}. {it.name}
+                                </span>
+                                <span className="ml-2 text-[11px] font-mono text-slate-500">
+                                  {it.qty} {unitShortLabel(it.unit)} × {fmtDotNum(it.unitPrice)}
+                                </span>
+                                {itemDrop > 0 && (
+                                  <span className="ml-1.5 text-[10.5px] font-mono font-semibold text-emerald-700">
+                                    (asl {fmtDotNum(origPrice)} · -{fmtDotNum(itemDrop)})
+                                  </span>
+                                )}
+                              </div>
                               <span
-                                className={`text-[13px] font-medium ${
-                                  isReturned ? 'text-slate-400 line-through' : 'text-slate-900'
+                                className={`text-[12px] font-mono font-semibold shrink-0 ${
+                                  isReturned ? 'text-slate-400 line-through' : 'text-slate-800'
                                 }`}
                               >
-                                {idx + 1}. {it.name}
+                                {fmtDotNum(Math.round(it.total))}
                               </span>
-                              <span className="ml-2 text-[11px] font-mono text-slate-500">
-                                {it.qty} {unitShortLabel(it.unit)} × {fmtDotNum(it.unitPrice)}
-                              </span>
-                            </div>
-                            <span
-                              className={`text-[12px] font-mono font-semibold shrink-0 ${
-                                isReturned ? 'text-slate-400 line-through' : 'text-slate-800'
-                              }`}
-                            >
-                              {fmtDotNum(Math.round(it.total))}
-                            </span>
-                          </button>
-                        ))}
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
 
                     {/* Optional discount or comment row */}
-                    {((sale && sale.discountAmount > 0 && !isReturned) || extraNote) && (
-                      <div className="px-3 py-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px]">
-                        {extraNote ? (
-                          <span className="text-amber-700 font-medium break-words">
-                            {extraNote}
-                          </span>
-                        ) : (
-                          <span />
-                        )}
-                        {sale && sale.discountAmount > 0 && !isReturned && (
-                          <span className="text-emerald-700 font-mono font-semibold shrink-0">
-                            Chegirma: -{fmtDotNum(Math.round(sale.discountAmount))}
-                          </span>
-                        )}
-                      </div>
-                    )}
+                    {(() => {
+                      const totalLowered =
+                        sale && !isReturned ? calcSaleTotalLowered(sale, products) : 0;
+                      if (!extraNote && totalLowered <= 0) return null;
+                      return (
+                        <div className="px-3 py-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px]">
+                          {extraNote ? (
+                            <span className="text-amber-700 font-medium break-words">
+                              {extraNote}
+                            </span>
+                          ) : (
+                            <span />
+                          )}
+                          {totalLowered > 0 && (
+                            <span className="text-emerald-700 font-mono font-bold shrink-0">
+                              Tushib berildi: -{fmtDotNum(totalLowered)}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 );
               }
@@ -2093,62 +2121,81 @@ export const BitoCashboxView: React.FC<BitoCashboxViewProps> = ({
 
                               {sale && sale.items && sale.items.length > 0 && (
                                 <div className="border-t border-slate-100 divide-y divide-slate-50">
-                                  {sale.items.map((it, idx) => (
-                                    <button
-                                      key={`${sale.id}_${it.productId}_${idx}`}
-                                      type="button"
-                                      onClick={() =>
-                                        !isReturned
-                                          ? openEditSaleModal(sale)
-                                          : setSelectedSale(sale)
-                                      }
-                                      className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left hover:bg-slate-50 cursor-pointer"
-                                    >
-                                      <div className="min-w-0 flex-1">
+                                  {sale.items.map((it, idx) => {
+                                    const origPrice =
+                                      products.find((p) => p.id === it.productId)?.salePrice ??
+                                      it.unitPrice;
+                                    const itemDrop =
+                                      !isReturned && origPrice > it.unitPrice
+                                        ? Math.round((origPrice - it.unitPrice) * it.qty)
+                                        : 0;
+                                    return (
+                                      <button
+                                        key={`${sale.id}_${it.productId}_${idx}`}
+                                        type="button"
+                                        onClick={() =>
+                                          !isReturned
+                                            ? openEditSaleModal(sale)
+                                            : setSelectedSale(sale)
+                                        }
+                                        className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left hover:bg-slate-50 cursor-pointer"
+                                      >
+                                        <div className="min-w-0 flex-1">
+                                          <span
+                                            className={`text-[13px] font-medium ${
+                                              isReturned
+                                                ? 'text-slate-400 line-through'
+                                                : 'text-slate-900'
+                                            }`}
+                                          >
+                                            {idx + 1}. {it.name}
+                                          </span>
+                                          <span className="ml-2 text-[11px] font-mono text-slate-500">
+                                            {it.qty} {unitShortLabel(it.unit)} ×{' '}
+                                            {fmtDotNum(it.unitPrice)}
+                                          </span>
+                                          {itemDrop > 0 && (
+                                            <span className="ml-1.5 text-[10.5px] font-mono font-semibold text-emerald-700">
+                                              (asl {fmtDotNum(origPrice)} · -{fmtDotNum(itemDrop)})
+                                            </span>
+                                          )}
+                                        </div>
                                         <span
-                                          className={`text-[13px] font-medium ${
+                                          className={`text-[12px] font-mono font-semibold shrink-0 ${
                                             isReturned
                                               ? 'text-slate-400 line-through'
-                                              : 'text-slate-900'
+                                              : 'text-slate-800'
                                           }`}
                                         >
-                                          {idx + 1}. {it.name}
+                                          {fmtDotNum(Math.round(it.total))}
                                         </span>
-                                        <span className="ml-2 text-[11px] font-mono text-slate-500">
-                                          {it.qty} {unitShortLabel(it.unit)} ×{' '}
-                                          {fmtDotNum(it.unitPrice)}
-                                        </span>
-                                      </div>
-                                      <span
-                                        className={`text-[12px] font-mono font-semibold shrink-0 ${
-                                          isReturned
-                                            ? 'text-slate-400 line-through'
-                                            : 'text-slate-800'
-                                        }`}
-                                      >
-                                        {fmtDotNum(Math.round(it.total))}
-                                      </span>
-                                    </button>
-                                  ))}
+                                      </button>
+                                    );
+                                  })}
                                 </div>
                               )}
 
-                              {((sale && sale.discountAmount > 0 && !isReturned) || extraNote) && (
-                                <div className="px-3 py-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px]">
-                                  {extraNote ? (
-                                    <span className="text-amber-700 font-medium break-words">
-                                      {extraNote}
-                                    </span>
-                                  ) : (
-                                    <span />
-                                  )}
-                                  {sale && sale.discountAmount > 0 && !isReturned && (
-                                    <span className="text-emerald-700 font-mono font-semibold shrink-0">
-                                      Chegirma: -{fmtDotNum(Math.round(sale.discountAmount))}
-                                    </span>
-                                  )}
-                                </div>
-                              )}
+                              {(() => {
+                                const totalLowered =
+                                  sale && !isReturned ? calcSaleTotalLowered(sale, products) : 0;
+                                if (!extraNote && totalLowered <= 0) return null;
+                                return (
+                                  <div className="px-3 py-1.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px]">
+                                    {extraNote ? (
+                                      <span className="text-amber-700 font-medium break-words">
+                                        {extraNote}
+                                      </span>
+                                    ) : (
+                                      <span />
+                                    )}
+                                    {totalLowered > 0 && (
+                                      <span className="text-emerald-700 font-mono font-bold shrink-0">
+                                        Tushib berildi: -{fmtDotNum(totalLowered)}
+                                      </span>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                             </div>
                           );
                         }

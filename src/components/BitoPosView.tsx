@@ -5,6 +5,7 @@ import {
   Menu,
   Minus,
   MoreVertical,
+  Pencil,
   Plus,
   Printer,
   QrCode,
@@ -233,6 +234,7 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
   const [otherPayOpen, setOtherPayOpen] = useState(false);
   const [selectedCardLabel, setSelectedCardLabel] = useState<'Uzcard' | 'Humo'>('Uzcard');
   const [activePayChannel, setActivePayChannel] = useState<'cash' | 'online' | 'card' | 'transfer'>('cash');
+  const [editingPriceProductId, setEditingPriceProductId] = useState<string | null>(null);
 
   // Compact Thermal Receipt Modal ("kichkina chek")
   const [lastReceipt, setLastReceipt] = useState<Sale | null>(null);
@@ -490,6 +492,7 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
       return;
     }
     setPriceDrafts({});
+    setEditingPriceProductId(null);
     setOtherPayOpen(false);
     setActivePayChannel('cash');
     setDiscountMode('uzs');
@@ -712,17 +715,13 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
 
     setBusy(true);
     try {
-      const perItemReduction = cart.reduce((sum, it) => {
-        const origPrice = products.find((p) => p.id === it.productId)?.salePrice ?? it.unitPrice;
-        return sum + Math.max(0, Math.round((origPrice - it.unitPrice) * it.qty));
-      }, 0);
       const createdSale = await executePosSale({
         ownerId,
         warehouseId: safeWhId,
         customer: selectedCustomer,
         items: cart,
-        subtotal: subtotal + perItemReduction,
-        discountAmount: discountTotal + perItemReduction,
+        subtotal,
+        discountAmount: discountTotal,
         bonusRedeemed: 0,
         promoCode: appliedPromo,
         totalAmount: grandTotal,
@@ -1175,122 +1174,221 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
                 <div className="divide-y divide-slate-200">
                   {cart.map((it) => {
                     const prod = products.find((p) => p.id === it.productId);
+                    const origPrice = prod?.salePrice ?? it.unitPrice;
+                    const diffPerUnit = origPrice - it.unitPrice;
                     const maxAllowed = prod ? getMaxAllowedForCurrentReceipt(prod) : it.qty;
                     const atMax = it.qty >= maxAllowed;
+                    const isEditingPrice = editingPriceProductId === it.productId;
+                    const priceDraftVal =
+                      priceDrafts[it.productId] !== undefined
+                        ? priceDrafts[it.productId]
+                        : String(it.unitPrice);
                     return (
-                      <div key={it.productId} className="px-4 py-3 flex items-center justify-between gap-2">
-                        <div className="min-w-0 flex-1">
-                          <p className="text-[15px] text-slate-900 font-medium truncate">
-                            {it.name}
-                          </p>
-                          <p className="text-xs text-slate-500 font-mono">
-                            {formatUZS(it.unitPrice)} / {unitShort(it.unit)}
-                          </p>
-                          <p className="text-[11px] text-[#0A3EFF] font-semibold">
-                            Omborda: {fmtShortNum(maxAllowed)} {unitShort(it.unit)}
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const next = Number(Math.max(0, it.qty - 1).toFixed(3));
-                              setItemQty(it.productId, next);
-                              setQtyDrafts((prev) => {
-                                const copy = { ...prev };
-                                delete copy[it.productId];
-                                return copy;
-                              });
-                            }}
-                            className="w-8 h-8 rounded-lg bg-slate-100 hover:bg-slate-200 flex items-center justify-center cursor-pointer"
-                          >
-                            <Minus className="w-3.5 h-3.5" />
-                          </button>
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            value={
-                              qtyDrafts[it.productId] !== undefined
-                                ? qtyDrafts[it.productId]
-                                : String(it.qty)
-                            }
-                            onFocus={(e) => e.currentTarget.select()}
-                            onChange={(e) => {
-                              const raw = e.target.value.replace(',', '.').replace(/[^0-9.]/g, '');
-                              const dotIdx = raw.indexOf('.');
-                              const cleaned =
-                                dotIdx >= 0
-                                  ? raw.slice(0, dotIdx + 1) + raw.slice(dotIdx + 1).replace(/\./g, '')
-                                  : raw;
-
-                              setQtyDrafts((prev) => ({ ...prev, [it.productId]: cleaned }));
-
-                              if (cleaned === '' || cleaned === '.' || cleaned.endsWith('.')) {
-                                return;
+                      <div key={it.productId} className="px-4 py-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <p className="text-[15px] text-slate-900 font-medium truncate">
+                              {it.name}
+                            </p>
+                            <div className="flex items-center gap-1.5 flex-wrap text-xs font-mono">
+                              <span className="text-slate-600">
+                                {formatUZS(it.unitPrice)} / {unitShort(it.unit)}
+                              </span>
+                              {diffPerUnit > 0 && (
+                                <span className="text-[11px] font-semibold text-emerald-700">
+                                  (-{formatUZS(Math.round(diffPerUnit * it.qty))})
+                                </span>
+                              )}
+                            </div>
+                            {diffPerUnit > 0 && (
+                              <p className="text-[10.5px] text-slate-400 line-through font-mono">
+                                Asl narx: {formatUZS(origPrice)}
+                              </p>
+                            )}
+                            <p className="text-[11px] text-[#0A3EFF] font-semibold">
+                              Omborda: {fmtShortNum(maxAllowed)} {unitShort(it.unit)}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = Number(Math.max(0, it.qty - 1).toFixed(3));
+                                setItemQty(it.productId, next);
+                                setQtyDrafts((prev) => {
+                                  const copy = { ...prev };
+                                  delete copy[it.productId];
+                                  return copy;
+                                });
+                              }}
+                              className="w-8 h-8 rounded-lg bg-slate-100 hover:bg-slate-200 flex items-center justify-center cursor-pointer"
+                            >
+                              <Minus className="w-3.5 h-3.5" />
+                            </button>
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              value={
+                                qtyDrafts[it.productId] !== undefined
+                                  ? qtyDrafts[it.productId]
+                                  : String(it.qty)
                               }
-                              const parsed = Number(cleaned);
-                              if (!Number.isFinite(parsed) || parsed <= 0) return;
+                              onFocus={(e) => e.currentTarget.select()}
+                              onChange={(e) => {
+                                const raw = e.target.value.replace(',', '.').replace(/[^0-9.]/g, '');
+                                const dotIdx = raw.indexOf('.');
+                                const cleaned =
+                                  dotIdx >= 0
+                                    ? raw.slice(0, dotIdx + 1) + raw.slice(dotIdx + 1).replace(/\./g, '')
+                                    : raw;
 
-                              if (parsed > maxAllowed) {
-                                const capped = String(maxAllowed);
-                                setQtyDrafts((prev) => ({ ...prev, [it.productId]: capped }));
-                                setItemQty(it.productId, maxAllowed);
-                                return;
-                              }
-                              setItemQty(it.productId, parsed);
-                            }}
-                            onBlur={() => {
-                              const draft = qtyDrafts[it.productId];
-                              if (draft !== undefined) {
-                                const parsed = Number(draft);
-                                if (Number.isFinite(parsed) && parsed > 0) {
-                                  setItemQty(it.productId, parsed);
+                                setQtyDrafts((prev) => ({ ...prev, [it.productId]: cleaned }));
+
+                                if (cleaned === '' || cleaned === '.' || cleaned.endsWith('.')) {
+                                  return;
                                 }
-                              }
-                              setQtyDrafts((prev) => {
-                                const copy = { ...prev };
-                                delete copy[it.productId];
-                                return copy;
-                              });
-                            }}
-                            className="w-16 text-center text-sm font-mono font-semibold border border-slate-300 focus:border-[#0A3EFF] focus:outline-none rounded-lg py-1"
-                          />
-                          <button
-                            type="button"
-                            disabled={atMax}
-                            onClick={() => {
-                              const next = Number(Math.min(maxAllowed, it.qty + 1).toFixed(3));
-                              setItemQty(it.productId, next);
-                              setQtyDrafts((prev) => {
-                                const copy = { ...prev };
-                                delete copy[it.productId];
-                                return copy;
-                              });
-                            }}
-                            className="w-8 h-8 rounded-lg bg-[#E9EDFF] text-[#0A3EFF] hover:bg-[#DCE3FF] disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center cursor-pointer"
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                          </button>
+                                const parsed = Number(cleaned);
+                                if (!Number.isFinite(parsed) || parsed <= 0) return;
+
+                                if (parsed > maxAllowed) {
+                                  const capped = String(maxAllowed);
+                                  setQtyDrafts((prev) => ({ ...prev, [it.productId]: capped }));
+                                  setItemQty(it.productId, maxAllowed);
+                                  return;
+                                }
+                                setItemQty(it.productId, parsed);
+                              }}
+                              onBlur={() => {
+                                const draft = qtyDrafts[it.productId];
+                                if (draft !== undefined) {
+                                  const parsed = Number(draft);
+                                  if (Number.isFinite(parsed) && parsed > 0) {
+                                    setItemQty(it.productId, parsed);
+                                  }
+                                }
+                                setQtyDrafts((prev) => {
+                                  const copy = { ...prev };
+                                  delete copy[it.productId];
+                                  return copy;
+                                });
+                              }}
+                              className="w-16 text-center text-sm font-mono font-semibold border border-slate-300 focus:border-[#0A3EFF] focus:outline-none rounded-lg py-1"
+                            />
+                            <button
+                              type="button"
+                              disabled={atMax}
+                              onClick={() => {
+                                const next = Number(Math.min(maxAllowed, it.qty + 1).toFixed(3));
+                                setItemQty(it.productId, next);
+                                setQtyDrafts((prev) => {
+                                  const copy = { ...prev };
+                                  delete copy[it.productId];
+                                  return copy;
+                                });
+                              }}
+                              className="w-8 h-8 rounded-lg bg-[#E9EDFF] text-[#0A3EFF] hover:bg-[#DCE3FF] disabled:opacity-35 disabled:cursor-not-allowed flex items-center justify-center cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <div className="text-right shrink-0 w-24">
+                            <p className="text-xs font-mono font-bold text-slate-900">
+                              {formatUZS(it.total)}
+                            </p>
+                            <div className="flex items-center justify-end gap-2 mt-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEditingPriceProductId(isEditingPrice ? null : it.productId)
+                                }
+                                title="Narxni o'zgartirish (arzonroq sotish)"
+                                aria-label={`${it.name} narxini o'zgartirish`}
+                                className={`p-1 rounded-md cursor-pointer transition-colors ${
+                                  isEditingPrice || diffPerUnit !== 0
+                                    ? 'text-[#0A3EFF] bg-blue-50'
+                                    : 'text-slate-400 hover:text-[#0A3EFF] hover:bg-blue-50'
+                                }`}
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (editingPriceProductId === it.productId) {
+                                    setEditingPriceProductId(null);
+                                  }
+                                  setItemQty(it.productId, 0);
+                                  setQtyDrafts((prev) => {
+                                    const copy = { ...prev };
+                                    delete copy[it.productId];
+                                    return copy;
+                                  });
+                                }}
+                                title="Chekdan olib tashlash"
+                                aria-label={`${it.name} ni olib tashlash`}
+                                className="p-1 rounded-md text-slate-300 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
                         </div>
-                        <div className="text-right shrink-0 w-24">
-                          <p className="text-xs font-mono font-bold text-slate-900">
-                            {formatUZS(it.total)}
-                          </p>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setItemQty(it.productId, 0);
-                              setQtyDrafts((prev) => {
-                                const copy = { ...prev };
-                                delete copy[it.productId];
-                                return copy;
-                              });
-                            }}
-                            className="text-slate-300 hover:text-rose-600 cursor-pointer mt-0.5"
-                          >
-                            <Trash2 className="w-3.5 h-3.5 ml-auto" />
-                          </button>
-                        </div>
+
+                        {/* Inline Selling Price Editor right in the Chek tab */}
+                        {isEditingPrice && (
+                          <div className="p-2.5 rounded-xl bg-blue-50/70 border border-blue-200 flex items-center justify-between gap-2 flex-wrap">
+                            <div className="text-[11px] space-y-0.5 min-w-0">
+                              <p className="font-semibold text-slate-800">
+                                Yangi sotish narxi ({unitShort(it.unit)})
+                              </p>
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-slate-500">
+                                  Asl: <span className="font-mono">{formatUZS(origPrice)}</span>
+                                </span>
+                                {diffPerUnit > 0 && (
+                                  <span className="text-emerald-700 font-semibold font-mono">
+                                    -{formatUZS(Math.round(diffPerUnit * it.qty))} tushib berildi
+                                  </span>
+                                )}
+                                {diffPerUnit !== 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => resetItemUnitPrice(it.productId)}
+                                    className="text-[#0A3EFF] font-semibold underline cursor-pointer"
+                                  >
+                                    Asliga qaytarish
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                autoFocus
+                                value={fmtDotNumber(priceDraftVal)}
+                                onChange={(e) => applyItemUnitPrice(it.productId, e.target.value)}
+                                onFocus={(e) => e.currentTarget.select()}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    setEditingPriceProductId(null);
+                                  }
+                                }}
+                                placeholder="0"
+                                aria-label={`${it.name} yangi narxi`}
+                                className="w-28 px-2.5 py-1.5 bg-white border border-blue-300 rounded-lg text-sm font-mono font-bold text-right text-slate-900 focus:border-[#0A3EFF] focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setEditingPriceProductId(null)}
+                                className="px-3 py-1.5 bg-[#0A3EFF] text-white text-xs font-semibold rounded-lg cursor-pointer"
+                              >
+                                OK
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -1302,12 +1400,20 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
                       {distinctCount} xil · {fmtShortNum(totalQtyCount)} {qtyUnitLabel}
                     </span>
                   </div>
-                  {discountTotal > 0 && (
-                    <div className="flex justify-between text-emerald-700 text-xs">
-                      <span>Chegirma:</span>
-                      <span className="font-mono">-{formatUZS(discountTotal)}</span>
-                    </div>
-                  )}
+                  {(() => {
+                    const loweredTotal = cart.reduce((sum, it) => {
+                      const origPrice = products.find((p) => p.id === it.productId)?.salePrice ?? it.unitPrice;
+                      return sum + Math.max(0, Math.round((origPrice - it.unitPrice) * it.qty));
+                    }, 0);
+                    const totalSaved = loweredTotal + discountTotal;
+                    if (totalSaved <= 0) return null;
+                    return (
+                      <div className="flex justify-between text-emerald-700 text-xs font-semibold">
+                        <span>Tushib berildi (Chegirma):</span>
+                        <span className="font-mono">-{formatUZS(totalSaved)}</span>
+                      </div>
+                    );
+                  })()}
                   <div className="flex justify-between font-bold text-base text-slate-900 pt-1">
                     <span>Jami:</span>
                     <span className="font-mono text-[#0A3EFF]">{formatUZS(grandTotal)}</span>
@@ -1422,63 +1528,20 @@ export const BitoPosView: React.FC<BitoPosViewProps> = ({
               </button>
             </div>
 
-            {/* Per-item selling price override (arzonroq sotish) */}
-            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
-              <p className="font-semibold text-slate-700">
-                Tovar narxini arzonlashtirish (sotish narxi)
-              </p>
-              <div className="space-y-2">
-                {cart.map((it) => {
-                  const origPrice = products.find((p) => p.id === it.productId)?.salePrice ?? it.unitPrice;
-                  const diffPerUnit = origPrice - it.unitPrice;
-                  const draftVal =
-                    priceDrafts[it.productId] !== undefined
-                      ? priceDrafts[it.productId]
-                      : String(it.unitPrice);
-                  return (
-                    <div
-                      key={it.productId}
-                      className="flex items-center justify-between gap-2 bg-white border border-slate-200 rounded-lg px-2.5 py-2"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <p className="font-semibold text-slate-900 truncate">
-                          {it.name} · {fmtShortNum(it.qty)} {unitShort(it.unit)}
-                        </p>
-                        <div className="flex items-center gap-1.5 flex-wrap text-[10.5px]">
-                          <span className={diffPerUnit > 0 ? 'text-slate-400 line-through' : 'text-slate-500'}>
-                            Asl: {formatUZS(origPrice)}
-                          </span>
-                          {diffPerUnit > 0 && (
-                            <span className="font-semibold text-emerald-700 font-mono">
-                              -{formatUZS(Math.round(diffPerUnit * it.qty))}
-                            </span>
-                          )}
-                          {diffPerUnit !== 0 && (
-                            <button
-                              type="button"
-                              onClick={() => resetItemUnitPrice(it.productId)}
-                              className="text-[#0A3EFF] font-semibold cursor-pointer"
-                            >
-                              Qaytarish
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        value={fmtDotNumber(draftVal)}
-                        onChange={(e) => applyItemUnitPrice(it.productId, e.target.value)}
-                        onFocus={(e) => e.target.select()}
-                        placeholder="0"
-                        aria-label={`${it.name} sotish narxi`}
-                        className="w-28 px-2.5 py-1.5 border border-slate-300 rounded-lg text-sm font-mono font-bold text-right text-slate-900 focus:border-[#0A3EFF] focus:outline-none shrink-0"
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+            {/* Compact summary of any price lowered inside the Chek tab */}
+            {(() => {
+              const loweredTotal = cart.reduce((sum, it) => {
+                const origPrice = products.find((p) => p.id === it.productId)?.salePrice ?? it.unitPrice;
+                return sum + Math.max(0, Math.round((origPrice - it.unitPrice) * it.qty));
+              }, 0);
+              if (loweredTotal <= 0) return null;
+              return (
+                <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between text-xs font-semibold text-emerald-800">
+                  <span>Chekda tushib berildi:</span>
+                  <span className="font-mono">-{formatUZS(loweredTotal)}</span>
+                </div>
+              );
+            })()}
 
             {/* Skidka (Chegirma) inside checkout modal */}
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">

@@ -127,12 +127,17 @@ export const BitoReceiptModal: React.FC<BitoReceiptModalProps> = ({
               <span>Jami soni:</span>
               <span className="font-semibold">{fmtShortNum(totalQty)}</span>
             </div>
-            {sale.discountAmount > 0 && (
-              <div className="flex justify-between text-slate-600">
-                <span>Chegirma:</span>
-                <span>-{formatUZS(sale.discountAmount)}</span>
-              </div>
-            )}
+            {(() => {
+              const itemsActualTotal = sale.items.reduce((s, it) => s + it.total, 0);
+              const generalDiscount = Math.max(0, Math.round(itemsActualTotal - sale.totalAmount));
+              if (generalDiscount <= 0) return null;
+              return (
+                <div className="flex justify-between text-slate-600">
+                  <span>Chegirma:</span>
+                  <span>-{formatUZS(generalDiscount)}</span>
+                </div>
+              );
+            })()}
             <div className="flex justify-between text-[15px] font-bold pt-1">
               <span>JAMI:</span>
               <span>{formatUZS(sale.totalAmount)}</span>
